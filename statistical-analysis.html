@@ -1,0 +1,2357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>STUDY-21-001175 — Statistical Analysis</title>
+<style>
+body { font-family: Georgia, "Times New Roman", serif; margin: 2rem; line-height: 1.45; color: #111; }
+h1, h2 { font-family: Arial, sans-serif; }
+a { color: #0b57d0; }
+pre { background: #f6f8fa; border: 1px solid #d9e2f3; padding: 1rem; overflow-x: auto; font-size: 13px; }
+table { border-collapse: collapse; margin: 1rem 0; width: auto; }
+th, td { border: 1px solid #cbd5e1; padding: 0.45rem 0.65rem; text-align: left; vertical-align: top; }
+th { background: #d9e2f3; }
+tr:nth-child(even) td { background: #f2f6fa; }
+.meta { color: #444; font-size: 0.95rem; }
+</style>
+</head>
+<body>
+<h1>Statistical Analysis — STUDY-21-001175</h1>
+<p class="meta">Colchicine pilot trial (Cohort 1 low dose). Protocol v3.0 (22 May 2023). Data cut: 18 May 2026.</p>
+<p>Companion files: <a href="statistical-analysis.html">Statistical code summary</a> · <a href="colchicine_ctr_statistical_code.R">colchicine_ctr_statistical_code.R</a> · <a href="./">Results page, with the tables and figures in the paper</a></p>
+
+<!-- results:start (written by scripts/render_public_site.R) -->
+<h2>Main results</h2>
+<table>
+<tr><th>Analysis</th><th>Result</th></tr>
+<tr><td>Patients analyzed</td><td>11 (Cohort 1 low dose)</td></tr>
+<tr><td>Primary endpoint: mean maximum CRP decline, rises counted as 0%</td><td>18.7% (SD 28.5%)</td></tr>
+<tr><td>One-sided one-sample t-test versus 0</td><td>t = 2.17, p = 0.028</td></tr>
+<tr><td>Protocol threshold (α = 0.025)</td><td>Not met; primary endpoint not met</td></tr>
+<tr><td>Post hoc threshold (α = 0.05)</td><td>Met</td></tr>
+<tr><td>Post hoc: mean change in CRP, increases counted as positive values</td><td>−2.5% (95% CI, −34.3 to +29.4; p = 0.433)</td></tr>
+<tr><td>Post hoc: patients whose CRP fell or rose</td><td>7 fell, 4 rose (sign test, p = 0.27)</td></tr>
+<tr><td>Exploratory: progression-free survival, original schedule</td><td>6 events in 7 patients; median 1.4 months (95% CI, 0.9 to not estimable)</td></tr>
+<tr><td>Exploratory: overall survival, original schedule</td><td>4 events in 7 patients; median 9.2 months (95% CI, 1.8 to not estimable)</td></tr>
+</table>
+<!-- results:end -->
+
+<h2>Statistical code (R)</h2>
+<pre><code># STUDY-21-001175 — full statistical analysis code (extracted from CTR R Markdown)
+# Source: CTR_Submission_Results_Protocol2101175.Rmd
+# Data: ProtocolNo2101175PRM_DATA_2026-05-18_2135.csv
+# Helpers: protocol2101175_redcap_helpers.R
+
+# =============================================================================
+# protocol2101175_redcap_helpers.R
+# =============================================================================
+# Helpers for Protocol 2101175 REDCap CTR report (labels, therapy class).
+
+#&#x27; Load CTCAE v5 term labels from REDCap companion .r export
+load_ctcae_term_labels &lt;- function(path = here::here(&quot;ProtocolNo2101175PRM_R_2026-05-18_2135.r&quot;)) {
+  lines &lt;- readLines(path, encoding = &quot;UTF-8&quot;, warn = FALSE)
+  if (length(lines) &gt; 0 &amp;&amp; startsWith(lines[[1]], &quot;\ufeff&quot;)) {
+    lines[[1]] &lt;- sub(&quot;^\ufeff&quot;, &quot;&quot;, lines[[1]])
+  }
+  start_ln &lt;- which(grepl(&quot;^mapping_ae_term_ctcaev5\\s*=\\s*c\\(&quot;, lines))[1]
+  end_ln &lt;- which(grepl(&quot;^mapping_meddra_soc\\s*=\\s*c\\(&quot;, lines))[1] - 1
+  if (is.na(start_ln) || is.na(end_ln)) {
+    stop(&quot;Could not locate mapping_ae_term_ctcaev5 in &quot;, path, call. = FALSE)
+  }
+
+  # Line-parse (companion file has a few non-standard keys that break source()).
+  terms &lt;- character()
+  for (ln in lines[start_ln:end_ln]) {
+    m &lt;- regexec(
+      &#x27;^[[:space:]]*&quot;([^&quot;]+)&quot;[[:space:]]*=[[:space:]]*&quot;([^&quot;]*)&quot;&#x27;,
+      ln,
+      perl = TRUE
+    )
+    if (length(m) &lt; 1L || m[[1]][[1L]] &lt; 0L) next
+    caps &lt;- regmatches(ln, m)[[1]]
+    if (length(caps) &lt; 3 || is.na(caps[[3]])) next
+    code &lt;- caps[[2]]
+    raw_val &lt;- as.character(caps[[3]])
+    if (!nzchar(raw_val)) next
+    term &lt;- trimws(strsplit(raw_val, &quot;\t&quot;, fixed = TRUE)[[1]][1])
+    if (!nzchar(term)) next
+    terms[code] &lt;- term
+  }
+  terms
+}
+
+#&#x27; Map one CTCAE code (numeric or character) to preferred term
+ctcae_term_label &lt;- function(code, term_map) {
+  if (length(code) == 0) return(character(0))
+  key &lt;- as.character(code)
+  out &lt;- unname(term_map[key])
+  miss &lt;- is.na(out) &amp; !is.na(code) &amp; key != &quot;&quot;
+  if (any(miss)) {
+    out[miss] &lt;- paste0(&quot;CTCAE code &quot;, key[miss])
+  }
+  out
+}
+
+#&#x27; Extract screening laboratory values for a subject (first non-missing on screening visits).
+protocol2101175_screening_labs &lt;- function(dat, subject_id) {
+  screening_events &lt;- c(&quot;screening_28_days_arm_1&quot;, &quot;screening_arm_2&quot;, &quot;screening_arm_3&quot;)
+  lab_cols &lt;- c(
+    &quot;hemoglobin_g_dl&quot;, &quot;creatinine_mg_dl&quot;, &quot;ast_u_l&quot;, &quot;alt_u_l&quot;,
+    &quot;bilirubin_total_mg_dl&quot;, &quot;neutrophils&quot;, &quot;c_reactive_protein_value&quot;
+  )
+
+  screen_rows &lt;- dat %&gt;%
+    dplyr::filter(
+      .data$study_id == .env$subject_id,
+      .data$redcap_event_name %in% screening_events
+    )
+
+  primary_row &lt;- screen_rows %&gt;%
+    dplyr::filter(is.na(.data$redcap_repeat_instrument) | .data$redcap_repeat_instrument == &quot;&quot;) %&gt;%
+    dplyr::slice(1)
+
+  source_rows &lt;- if (nrow(primary_row) &gt; 0) primary_row else screen_rows %&gt;% dplyr::slice(1)
+  if (nrow(source_rows) == 0) {
+    return(tibble::tibble())
+  }
+
+  source_rows %&gt;%
+    dplyr::select(dplyr::any_of(lab_cols)) %&gt;%
+    tidyr::pivot_longer(dplyr::everything(), names_to = &quot;lab&quot;, values_to = &quot;value&quot;) %&gt;%
+    dplyr::mutate(value = suppressWarnings(as.numeric(.data$value))) %&gt;%
+    dplyr::filter(!is.na(.data$value)) %&gt;%
+    dplyr::group_by(.data$lab) %&gt;%
+    dplyr::summarise(value = .data$value[[1]], .groups = &quot;drop&quot;) %&gt;%
+    tidyr::pivot_wider(names_from = .data$lab, values_from = .data$value)
+}
+
+#&#x27; Identify organ-function values that fail protocol inclusion thresholds.
+protocol2101175_organ_function_failures &lt;- function(labs) {
+  if (nrow(labs) == 0) return(character())
+
+  fails &lt;- character()
+  if (&quot;hemoglobin_g_dl&quot; %in% names(labs) &amp;&amp; !is.na(labs$hemoglobin_g_dl) &amp;&amp; labs$hemoglobin_g_dl &lt; 8) {
+    fails &lt;- c(fails, paste0(&quot;hemoglobin &quot;, labs$hemoglobin_g_dl, &quot; g/dL (required &gt;=8 g/dL)&quot;))
+  }
+  if (&quot;neutrophils&quot; %in% names(labs) &amp;&amp; !is.na(labs$neutrophils) &amp;&amp; labs$neutrophils &lt; 1.5) {
+    fails &lt;- c(fails, paste0(&quot;ANC &quot;, labs$neutrophils, &quot; x10^3/uL (required &gt;=1.5 x10^3/uL)&quot;))
+  }
+  if (&quot;creatinine_mg_dl&quot; %in% names(labs) &amp;&amp; !is.na(labs$creatinine_mg_dl) &amp;&amp; labs$creatinine_mg_dl &gt; 1.5) {
+    fails &lt;- c(fails, paste0(&quot;creatinine &quot;, labs$creatinine_mg_dl, &quot; mg/dL (required &lt;=1.5 mg/dL)&quot;))
+  }
+  fails
+}
+
+#&#x27; Build publication-ready screen-failure reason/detail from REDCap screening row.
+protocol2101175_screen_fail_labels &lt;- function(row, labs = NULL) {
+  reason_labels &lt;- c(
+    reason_for_screen_fail___1 = &quot;Inclusion criteria&quot;,
+    reason_for_screen_fail___2 = &quot;Exclusion criteria&quot;,
+    reason_for_screen_fail___3 = &quot;Surpassed screening window&quot;,
+    reason_for_screen_fail___4 = &quot;Physician decision to discontinue&quot;,
+    reason_for_screen_fail___5 = &quot;Patient decision to discontinue&quot;,
+    reason_for_screen_fail___6 = &quot;Other&quot;
+  )
+
+  inc_fail_labels &lt;- c(
+    &quot;4&quot; = &quot;CRP below inclusion threshold&quot;,
+    &quot;8&quot; = &quot;Inadequate organ function&quot;
+  )
+
+  exc_labels &lt;- c(
+    &quot;1&quot; = &quot;Long-term colchicine use&quot;,
+    &quot;2&quot; = &quot;Active infection requiring systemic therapy&quot;,
+    &quot;3&quot; = &quot;Pregnant or breastfeeding&quot;,
+    &quot;4&quot; = &quot;Prior cancer treatment within 30 days / 5 half-lives&quot;,
+    &quot;5&quot; = &quot;Prior/concurrent malignancy interfering with assessment&quot;,
+    &quot;6&quot; = &quot;Active CNS metastases&quot;,
+    &quot;7&quot; = &quot;Investigational drug within 30 days&quot;,
+    &quot;8&quot; = &quot;Prohibited concomitant medications&quot;,
+    &quot;9&quot; = &quot;RA/vasculitis/SLE requiring active treatment&quot;,
+    &quot;10&quot; = &quot;Recent MI or NYHA class III+ heart failure&quot;
+  )
+
+  checked_nums &lt;- function(prefix) {
+    cols &lt;- grep(paste0(&quot;^&quot;, prefix, &quot;___[0-9]+$&quot;), names(row), value = TRUE)
+    hit &lt;- cols[!is.na(row[cols]) &amp; row[cols] == 1]
+    gsub(paste0(prefix, &quot;___&quot;), &quot;&quot;, hit)
+  }
+
+  redcap_reason &lt;- {
+    hit &lt;- names(reason_labels)[vapply(
+      names(reason_labels),
+      function(nm) !is.na(row[[nm]]) &amp;&amp; row[[nm]] == 1,
+      logical(1)
+    )]
+    if (length(hit) == 0) NA_character_ else paste(unname(reason_labels[hit]), collapse = &quot;; &quot;)
+  }
+
+  inc_nums &lt;- checked_nums(&quot;inclusion_criteria_causing&quot;)
+  exc_nums &lt;- checked_nums(&quot;exclusion_criteria_causing&quot;)
+  other &lt;- row$if_other_please_mention_de[[1]]
+
+  detail_parts &lt;- character()
+  clinical_reason &lt;- NA_character_
+
+  if (&quot;8&quot; %in% inc_nums) {
+    clinical_reason &lt;- &quot;Inadequate organ function&quot;
+    organ_fails &lt;- if (!is.null(labs)) protocol2101175_organ_function_failures(labs) else character()
+    if (length(organ_fails) &gt; 0) {
+      detail_parts &lt;- c(
+        detail_parts,
+        paste0(
+          &quot;Did not meet inclusion organ-function criteria; &quot;,
+          paste(organ_fails, collapse = &quot;; &quot;)
+        )
+      )
+    } else {
+      detail_parts &lt;- c(
+        detail_parts,
+        &quot;Did not meet inclusion organ-function criteria (specific abnormal value not available in export)&quot;
+      )
+    }
+  }
+
+  if (&quot;4&quot; %in% inc_nums) {
+    clinical_reason &lt;- &quot;CRP below inclusion threshold&quot;
+    crp_val &lt;- if (!is.null(labs) &amp;&amp; &quot;c_reactive_protein_value&quot; %in% names(labs)) {
+      labs$c_reactive_protein_value
+    } else {
+      NA_real_
+    }
+    detail_parts &lt;- c(
+      detail_parts,
+      if (!is.na(crp_val)) {
+        paste0(&quot;CRP &quot;, crp_val, &quot; mg/L (required &gt;5 mg/L)&quot;)
+      } else {
+        &quot;Did not meet inclusion CRP criterion (CRP &gt;5 mg/L)&quot;
+      }
+    )
+  }
+
+  other_inc &lt;- setdiff(inc_nums, c(&quot;4&quot;, &quot;8&quot;))
+  if (length(other_inc) &gt; 0) {
+    if (is.na(clinical_reason)) clinical_reason &lt;- &quot;Did not meet inclusion criteria&quot;
+    detail_parts &lt;- c(
+      detail_parts,
+      paste0(&quot;Additional inclusion criterion not met (code &quot;, paste(other_inc, collapse = &quot;, &quot;), &quot;)&quot;)
+    )
+  }
+
+  if (length(exc_nums) &gt; 0) {
+    if (is.na(clinical_reason)) {
+      clinical_reason &lt;- &quot;Met exclusion criteria&quot;
+    }
+    detail_parts &lt;- c(
+      detail_parts,
+      paste0(
+        &quot;Met exclusion criterion: &quot;,
+        paste(unname(exc_labels[exc_nums]), collapse = &quot;; &quot;)
+      )
+    )
+  }
+
+  if (!is.na(other) &amp;&amp; nzchar(other)) {
+    if (is.na(clinical_reason)) clinical_reason &lt;- &quot;Other&quot;
+    detail_parts &lt;- c(detail_parts, other)
+  }
+
+  if (is.na(clinical_reason)) {
+    clinical_reason &lt;- redcap_reason
+  }
+
+  if (length(detail_parts) == 0) {
+    detail_parts &lt;- if (!is.na(redcap_reason)) {
+      paste0(&quot;Screening category: &quot;, redcap_reason)
+    } else {
+      NA_character_
+    }
+  }
+
+  list(
+    screen_fail_reason_redcap = redcap_reason,
+    screen_fail_reason = clinical_reason,
+    screen_fail_detail = paste(detail_parts, collapse = &quot;; &quot;)
+  )
+}
+
+#&#x27; Map REDCap screening visit to protocol enrollment era.
+protocol2101175_protocol_era &lt;- function(screening_event) {
+  dplyr::case_when(
+    screening_event == &quot;screening_28_days_arm_1&quot; ~ &quot;original&quot;,
+    screening_event == &quot;screening_arm_2&quot; ~ &quot;amended&quot;,
+    screening_event == &quot;screening_arm_3&quot; ~ &quot;cohort2&quot;,
+    TRUE ~ NA_character_
+  )
+}
+
+#&#x27; Human-readable label for protocol enrollment era.
+protocol2101175_protocol_era_label &lt;- function(era) {
+  dplyr::case_when(
+    era == &quot;original&quot; ~ &quot;Original schedule (indefinite colchicine + surveillance imaging)&quot;,
+    era == &quot;amended&quot; ~ &quot;Fixed 2-week schedule (phase 0 intervention)&quot;,
+    era == &quot;cohort2&quot; ~ &quot;Cohort 2 (closed; not enrolled)&quot;,
+    TRUE ~ NA_character_
+  )
+}
+
+#&#x27; Enrolled patients under the original schedule (Kaplan–Meier–evaluable).
+protocol2101175_km_eligible_ids &lt;- function(disposition) {
+  disposition %&gt;%
+    dplyr::filter(.data$enrolled, .data$protocol_era == &quot;original&quot;) %&gt;%
+    dplyr::pull(.data$study_id) %&gt;%
+    sort()
+}
+
+#&#x27; Build accrual disposition (consent, enrollment, screen-fail) from screening visits.
+build_protocol2101175_screen_disposition &lt;- function(dat) {
+  screening_events &lt;- c(&quot;screening_28_days_arm_1&quot;, &quot;screening_arm_2&quot;, &quot;screening_arm_3&quot;)
+
+  consent &lt;- dat %&gt;%
+    dplyr::filter(!is.na(.data$date_informed_consent_sign)) %&gt;%
+    dplyr::group_by(.data$study_id) %&gt;%
+    dplyr::summarise(
+      consent_date = min(.data$date_informed_consent_sign, na.rm = TRUE),
+      .groups = &quot;drop&quot;
+    )
+
+  disp_rows &lt;- dat %&gt;%
+    dplyr::filter(
+      .data$redcap_event_name %in% screening_events,
+      !is.na(.data$was_the_subject_enrolled)
+    ) %&gt;%
+    dplyr::group_by(.data$study_id) %&gt;%
+    dplyr::slice(1) %&gt;%
+    dplyr::ungroup()
+
+  if (nrow(disp_rows) == 0) {
+    stop(&quot;No screening disposition rows with was_the_subject_enrolled found.&quot;, call. = FALSE)
+  }
+
+  label_mat &lt;- lapply(seq_len(nrow(disp_rows)), function(i) {
+    row &lt;- disp_rows[i, , drop = FALSE]
+    sid &lt;- row$study_id[[1]]
+    labs &lt;- protocol2101175_screening_labs(dat, sid)
+    protocol2101175_screen_fail_labels(row, labs)
+  })
+
+  consent %&gt;%
+    dplyr::left_join(
+      disp_rows %&gt;%
+        dplyr::transmute(
+          study_id = .data$study_id,
+          screening_redcap_event = .data$redcap_event_name,
+          enrolled_flag = .data$was_the_subject_enrolled,
+          enroll_date = .data$date_of_enrollment
+        ),
+      by = &quot;study_id&quot;
+    ) %&gt;%
+    dplyr::mutate(
+      protocol_era = protocol2101175_protocol_era(.data$screening_redcap_event),
+      protocol_era_label = protocol2101175_protocol_era_label(.data$protocol_era),
+      screen_fail_reason_redcap = vapply(label_mat, `[[`, character(1), &quot;screen_fail_reason_redcap&quot;),
+      screen_fail_reason = vapply(label_mat, `[[`, character(1), &quot;screen_fail_reason&quot;),
+      screen_fail_detail = vapply(label_mat, `[[`, character(1), &quot;screen_fail_detail&quot;),
+      enrolled = .data$enrolled_flag == 1,
+      screen_fail = .data$enrolled_flag == 0,
+      km_evaluable = .data$enrolled_flag == 1 &amp; .data$protocol_era == &quot;original&quot;,
+      disposition = dplyr::case_when(
+        .data$enrolled ~ &quot;Enrolled&quot;,
+        .data$screen_fail ~ &quot;Screen failure&quot;,
+        TRUE ~ &quot;Unknown&quot;
+      )
+    ) %&gt;%
+    dplyr::arrange(.data$study_id)
+}
+
+#&#x27; Summarize screen-failure reasons for accrual table
+summarise_screen_fail_reasons &lt;- function(disposition) {
+  sf &lt;- disposition %&gt;% dplyr::filter(.data$screen_fail)
+  if (nrow(sf) == 0) {
+    return(tibble::tibble(
+      `Screen-failure reason` = character(),
+      `N` = integer(),
+      `Details` = character()
+    ))
+  }
+
+  sf %&gt;%
+    dplyr::group_by(.data$screen_fail_reason) %&gt;%
+    dplyr::summarise(
+      `N` = dplyr::n(),
+      `Details` = paste(unique(stats::na.omit(.data$screen_fail_detail)), collapse = &quot; | &quot;),
+      .groups = &quot;drop&quot;
+    ) %&gt;%
+    dplyr::rename(`Screen-failure reason` = .data$screen_fail_reason) %&gt;%
+    dplyr::arrange(dplyr::desc(.data$`N`))
+}
+
+#&#x27; Classify a prior-therapy row into a publication-friendly class
+classify_prior_therapy &lt;- function(therapy_name) {
+  t &lt;- tolower(trimws(therapy_name))
+  dplyr::case_when(
+    is.na(t) | t == &quot;&quot; ~ NA_character_,
+    stringr::str_detect(t, &quot;radiotherapy|^rt |^xrt|sbrt|rx dose|neoadjuvant rt|adjuvant rt&quot;) ~ &quot;Radiation therapy&quot;,
+    stringr::str_detect(
+      t,
+      &quot;resection|ectomy|nephroureterectomy|exenteration|cystectomy|omentectomy|laparoscopic|excision&quot;
+    ) ~ &quot;Surgery&quot;,
+    stringr::str_detect(t, &quot;pembrolizumab|nivolumab|atezolizumab|ipilimumab|durvalumab&quot;) ~ &quot;Immunotherapy&quot;,
+    stringr::str_detect(t, &quot;bevacizumab|panitumumab|enfortumab|rucaparib|niraparib|olaparib|doxil&quot;) ~ &quot;Targeted therapy&quot;,
+    stringr::str_detect(
+      t,
+      &quot;carboplatin|cisplatin|paclitaxel|taxol|taxotere|gemcitabine|oxaliplatin|irinotecan|fluorouracil|xeloda|capecitabine|doxorubicin|etoposide|topotecan|cytoxan|folinic&quot;
+    ) ~ &quot;Chemotherapy&quot;,
+    TRUE ~ &quot;Other&quot;
+  )
+}
+
+#&#x27; RECIST target-lesion codes → short labels (REDCap mapping_target_lesions)
+recist_response_label &lt;- function(code) {
+  mapping &lt;- c(
+    &quot;1&quot; = &quot;CR&quot;,
+    &quot;2&quot; = &quot;PR&quot;,
+    &quot;3&quot; = &quot;SD&quot;,
+    &quot;4&quot; = &quot;PD&quot;,
+    &quot;5&quot; = &quot;Non-evaluable&quot;
+  )
+  out &lt;- unname(mapping[as.character(code)])
+  out[is.na(out) &amp; !is.na(code) &amp; as.character(code) != &quot;&quot;] &lt;- paste0(&quot;Code &quot;, code)
+  out
+}
+
+#&#x27; Build per-patient PFS/OS from REDCap export (RECIST BOR, discontinuation, final status).
+#&#x27;
+#&#x27; The dedicated progression_free_survival_pfs_overall_survival_os form was not completed
+#&#x27; in this export; endpoints are derived from available tumor assessments and status fields.
+build_protocol2101175_survival &lt;- function(dat, enrolled_ids) {
+  d &lt;- dat %&gt;% dplyr::filter(study_id %in% enrolled_ids)
+
+  index &lt;- d %&gt;%
+    dplyr::filter(!is.na(.data$date_of_enrollment)) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(index_date = min(.data$date_of_enrollment, na.rm = TRUE), .groups = &quot;drop&quot;)
+
+  ip_start &lt;- d %&gt;%
+    dplyr::filter(!is.na(.data$date_ip_dispensed)) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(ip_start = min(.data$date_ip_dispensed, na.rm = TRUE), .groups = &quot;drop&quot;)
+
+  pd_bor &lt;- d %&gt;%
+    dplyr::filter(
+      .data$redcap_repeat_instrument == &quot;best_overall_response&quot;,
+      .data$target_lesions == 4
+    ) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(pd_bor = min(.data$date_of_overall_response, na.rm = TRUE), .groups = &quot;drop&quot;)
+
+  pd_disc &lt;- d %&gt;%
+    dplyr::filter(
+      .data$reason_for_discontinuation_from_protocol_therapy___2 == 1 |
+        .data$reason_for_removal_of_subj___4 == 1
+    ) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(
+      pd_disc = min(
+        dplyr::coalesce(
+          .data$discontinuation_from_protocol_therapy,
+          .data$date_of_discontinuation_from_protocol_activities
+        ),
+        na.rm = TRUE
+      ),
+      .groups = &quot;drop&quot;
+    )
+
+  death &lt;- d %&gt;%
+    dplyr::filter(.data$subject_status_2 == 1, !is.na(.data$date_of_final_status)) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(death_date = min(.data$date_of_final_status, na.rm = TRUE), .groups = &quot;drop&quot;)
+
+  last_alive &lt;- d %&gt;%
+    dplyr::filter(!is.na(.data$date_subject_last_contacte)) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(
+      last_alive = max(.data$date_subject_last_contacte, na.rm = TRUE),
+      .groups = &quot;drop&quot;
+    )
+
+  fu_date_cols &lt;- c(
+    &quot;date_of_overall_response&quot;, &quot;date_of_target_lesions_eva&quot;, &quot;date_c_reactive_protein_co&quot;,
+    &quot;date_physical_exam_perform&quot;, &quot;date_of_discontinuation_from_protocol_activities&quot;,
+    &quot;discontinuation_from_protocol_therapy&quot;, &quot;end_date_monitoring&quot;,
+    &quot;date_subject_last_contacte&quot;, &quot;date_of_final_status&quot;
+  )
+
+  fu &lt;- d %&gt;%
+    dplyr::select(study_id, dplyr::any_of(fu_date_cols)) %&gt;%
+    tidyr::pivot_longer(-study_id, values_to = &quot;dt&quot;) %&gt;%
+    dplyr::mutate(dt = suppressWarnings(lubridate::ymd(.data$dt))) %&gt;%
+    dplyr::filter(!is.na(.data$dt)) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(last_fu = max(.data$dt, na.rm = TRUE), .groups = &quot;drop&quot;)
+
+  bor &lt;- d %&gt;%
+    dplyr::filter(
+      .data$redcap_repeat_instrument == &quot;best_overall_response&quot;,
+      !is.na(.data$target_lesions)
+    ) %&gt;%
+    dplyr::mutate(
+      best_resp = recist_response_label(.data$target_lesions),
+      bor_dt = dplyr::coalesce(.data$date_of_overall_response, .data$date_of_target_lesions_eva)
+    ) %&gt;%
+    dplyr::arrange(.data$study_id, .data$bor_dt) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::slice_tail(n = 1) %&gt;%
+    dplyr::ungroup() %&gt;%
+    dplyr::select(study_id, best_recist = best_resp, last_bor_date = bor_dt)
+
+  status &lt;- d %&gt;%
+    dplyr::filter(.data$subject_status_2 != &quot;&quot;) %&gt;%
+    dplyr::group_by(study_id) %&gt;%
+    dplyr::summarise(
+      final_status_code = .data$subject_status_2[which.max(dplyr::coalesce(
+        .data$date_of_final_status,
+        as.Date(&quot;1970-01-01&quot;)
+      ))],
+      .groups = &quot;drop&quot;
+    )
+
+  status_lab &lt;- c(&quot;0&quot; = &quot;Alive&quot;, &quot;1&quot; = &quot;Dead&quot;, &quot;9&quot; = &quot;Lost to follow-up&quot;)
+
+  index %&gt;%
+    dplyr::left_join(ip_start, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(pd_bor, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(pd_disc, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(death, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(last_alive, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(fu, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(bor, by = &quot;study_id&quot;) %&gt;%
+    dplyr::left_join(status, by = &quot;study_id&quot;) %&gt;%
+    dplyr::mutate(
+      time_zero = dplyr::coalesce(.data$ip_start, .data$index_date),
+      progression_date = pmin(.data$pd_bor, .data$pd_disc, na.rm = TRUE),
+      # Protocol 12.3.2: progression or death, whichever is documented first
+      pfs_event_date = pmin(.data$progression_date, .data$death_date, na.rm = TRUE),
+      pfs_event = !is.na(.data$pfs_event_date),
+      pfs_end_date = dplyr::if_else(
+        .data$pfs_event,
+        .data$pfs_event_date,
+        dplyr::coalesce(.data$last_bor_date, .data$last_fu, .data$last_alive)
+      ),
+      pfs_days = as.numeric(.data$pfs_end_date - .data$time_zero),
+      pfs_months = .data$pfs_days / 30.44,
+      os_event = !is.na(.data$death_date),
+      os_end_date = dplyr::if_else(
+        .data$os_event,
+        .data$death_date,
+        dplyr::coalesce(.data$last_alive, .data$last_fu)
+      ),
+      os_days = as.numeric(.data$os_end_date - .data$time_zero),
+      os_months = .data$os_days / 30.44,
+      final_status = unname(status_lab[as.character(.data$final_status_code)])
+    ) %&gt;%
+    dplyr::filter(!is.na(.data$time_zero), !is.na(.data$pfs_end_date), .data$pfs_days &gt;= 0) %&gt;%
+    dplyr::arrange(.data$study_id)
+}
+
+#&#x27; Best % change in target-lesion sum of diameters (SOD) for enrolled patients.
+#&#x27;
+#&#x27; Scan sets are inferred within target_tumor_lesion_details by resets of lesion_number_t
+#&#x27; to 1. First set = baseline; subsequent sets = post-baseline. Best % change is the
+#&#x27; minimum post-baseline change (most negative = maximum shrinkage). Patients with
+#&#x27; fewer than 2 scan sets are excluded.
+#&#x27;
+#&#x27; Also returns CRP at the imaging timepoint corresponding to the best SOD change:
+#&#x27; post-baseline scan sets are matched in order to sorted target-lesion/BOR assessment
+#&#x27; dates, and CRP is taken as the closest CRP date within \code{crp_window_days}.
+build_protocol2101175_tumor_change &lt;- function(dat, enrolled_ids, crp_window_days = 21) {
+  les &lt;- dat %&gt;%
+    dplyr::filter(
+      .data$study_id %in% enrolled_ids,
+      .data$redcap_repeat_instrument == &quot;target_tumor_lesion_details&quot;
+    ) %&gt;%
+    dplyr::mutate(
+      lesion_number_t = suppressWarnings(as.numeric(.data$lesion_number_t)),
+      ld = suppressWarnings(as.numeric(.data$longest_diameter_t))
+    ) %&gt;%
+    dplyr::filter(!is.na(.data$ld), !is.na(.data$lesion_number_t)) %&gt;%
+    dplyr::arrange(.data$study_id, .data$redcap_repeat_instance)
+
+  empty &lt;- tibble::tibble(
+    study_id = character(),
+    baseline_sod = numeric(),
+    best_pct_change = numeric(),
+    max_shrinkage_pct = numeric(),
+    n_post_scans = integer(),
+    best_scan_set = integer(),
+    imaging_date = as.Date(character()),
+    baseline_crp = numeric(),
+    crp_at_imaging = numeric(),
+    crp_date_at_imaging = as.Date(character()),
+    crp_pct_change_at_imaging = numeric()
+  )
+
+  if (nrow(les) == 0) return(empty)
+
+  assign_scan_sets &lt;- function(df) {
+    ln &lt;- df$lesion_number_t
+    set_id &lt;- integer(nrow(df))
+    cur &lt;- 0L
+    prev &lt;- NA_real_
+    for (i in seq_len(nrow(df))) {
+      if (is.na(prev)) {
+        cur &lt;- 1L
+      } else if (ln[[i]] == 1 &amp;&amp; prev != 1) {
+        cur &lt;- cur + 1L
+      }
+      set_id[[i]] &lt;- cur
+      prev &lt;- ln[[i]]
+    }
+    df$scan_set &lt;- set_id
+    df
+  }
+
+  sod_long &lt;- les %&gt;%
+    split(.$study_id) %&gt;%
+    lapply(assign_scan_sets) %&gt;%
+    dplyr::bind_rows() %&gt;%
+    dplyr::mutate(study_id = as.character(.data$study_id)) %&gt;%
+    dplyr::group_by(.data$study_id, .data$scan_set) %&gt;%
+    dplyr::summarise(sod = sum(.data$ld), .groups = &quot;drop&quot;) %&gt;%
+    dplyr::group_by(.data$study_id) %&gt;%
+    dplyr::filter(dplyr::n_distinct(.data$scan_set) &gt;= 2) %&gt;%
+    dplyr::arrange(.data$scan_set, .by_group = TRUE) %&gt;%
+    dplyr::mutate(
+      baseline_sod = .data$sod[.data$scan_set == min(.data$scan_set)][[1]],
+      pct_change = dplyr::if_else(
+        .data$scan_set == min(.data$scan_set),
+        NA_real_,
+        100 * (.data$sod - .data$baseline_sod) / .data$baseline_sod
+      )
+    ) %&gt;%
+    dplyr::ungroup()
+
+  tumor &lt;- sod_long %&gt;%
+    dplyr::filter(!is.na(.data$pct_change)) %&gt;%
+    dplyr::group_by(.data$study_id) %&gt;%
+    dplyr::summarise(
+      baseline_sod = dplyr::first(.data$baseline_sod),
+      best_pct_change = min(.data$pct_change, na.rm = TRUE),
+      max_shrinkage_pct = pmax(-min(.data$pct_change, na.rm = TRUE), 0),
+      n_post_scans = dplyr::n(),
+      best_scan_set = .data$scan_set[which.min(.data$pct_change)][[1]],
+      .groups = &quot;drop&quot;
+    )
+
+  if (nrow(tumor) == 0) return(empty)
+
+  # Assessment dates: target-lesion eval and BOR dates, sorted per patient
+  assess_dates &lt;- dat %&gt;%
+    dplyr::filter(.data$study_id %in% tumor$study_id) %&gt;%
+    dplyr::mutate(study_id = as.character(.data$study_id)) %&gt;%
+    dplyr::transmute(
+      study_id,
+      assess_date = dplyr::coalesce(
+        .data$date_of_target_lesions_eva,
+        .data$date_of_overall_response
+      )
+    ) %&gt;%
+    dplyr::filter(!is.na(.data$assess_date)) %&gt;%
+    dplyr::distinct() %&gt;%
+    dplyr::arrange(.data$study_id, .data$assess_date) %&gt;%
+    dplyr::group_by(.data$study_id) %&gt;%
+    dplyr::mutate(post_scan_idx = dplyr::row_number()) %&gt;%
+    dplyr::ungroup()
+
+  # Map best post-baseline scan_set (2,3,...) -&gt; 1st, 2nd, ... assessment date
+  tumor &lt;- tumor %&gt;%
+    dplyr::mutate(post_scan_idx = as.integer(.data$best_scan_set) - 1L) %&gt;%
+    dplyr::left_join(assess_dates, by = c(&quot;study_id&quot;, &quot;post_scan_idx&quot;)) %&gt;%
+    dplyr::rename(imaging_date = .data$assess_date)
+
+  baseline_events &lt;- c(
+    &quot;cycle_1_day_1__3_d_arm_1&quot;, &quot;cycle_1_day_1_arm_2&quot;, &quot;cycle_1_day_1_arm_3&quot;
+  )
+  screening_events &lt;- c(
+    &quot;screening_28_days_arm_1&quot;, &quot;screening_arm_2&quot;, &quot;screening_arm_3&quot;
+  )
+
+  crp_rows &lt;- dat %&gt;%
+    dplyr::filter(.data$study_id %in% tumor$study_id) %&gt;%
+    dplyr::mutate(
+      study_id = as.character(.data$study_id),
+      crp_value = suppressWarnings(as.numeric(.data$c_reactive_protein_value)),
+      crp_date = .data$date_c_reactive_protein_co
+    ) %&gt;%
+    dplyr::filter(!is.na(.data$crp_value), !is.na(.data$crp_date)) %&gt;%
+    dplyr::select(study_id, redcap_event_name, crp_value, crp_date)
+
+  pick_baseline_crp &lt;- function(id) {
+    sub &lt;- crp_rows %&gt;% dplyr::filter(.data$study_id == id)
+    base &lt;- sub %&gt;%
+      dplyr::filter(.data$redcap_event_name %in% baseline_events) %&gt;%
+      dplyr::arrange(.data$crp_date) %&gt;%
+      dplyr::slice(1)
+    if (nrow(base) == 0) {
+      base &lt;- sub %&gt;%
+        dplyr::filter(.data$redcap_event_name %in% screening_events) %&gt;%
+        dplyr::arrange(.data$crp_date) %&gt;%
+        dplyr::slice(1)
+    }
+    if (nrow(base) == 0) {
+      return(list(value = NA_real_, date = as.Date(NA)))
+    }
+    list(value = base$crp_value[[1]], date = base$crp_date[[1]])
+  }
+
+  pick_crp_at_imaging &lt;- function(id, imaging_date) {
+    if (is.na(imaging_date)) {
+      return(list(value = NA_real_, date = as.Date(NA)))
+    }
+    sub &lt;- crp_rows %&gt;% dplyr::filter(.data$study_id == id)
+    if (nrow(sub) == 0) {
+      return(list(value = NA_real_, date = as.Date(NA)))
+    }
+    sub &lt;- sub %&gt;%
+      dplyr::mutate(abs_days = abs(as.numeric(.data$crp_date - imaging_date))) %&gt;%
+      dplyr::filter(.data$abs_days &lt;= crp_window_days) %&gt;%
+      dplyr::arrange(.data$abs_days, .data$crp_date)
+    if (nrow(sub) == 0) {
+      return(list(value = NA_real_, date = as.Date(NA)))
+    }
+    list(value = sub$crp_value[[1]], date = sub$crp_date[[1]])
+  }
+
+  tumor$baseline_crp &lt;- NA_real_
+  tumor$crp_at_imaging &lt;- NA_real_
+  tumor$crp_date_at_imaging &lt;- as.Date(NA)
+  for (i in seq_len(nrow(tumor))) {
+    b &lt;- pick_baseline_crp(tumor$study_id[[i]])
+    tumor$baseline_crp[[i]] &lt;- b$value
+    cimg &lt;- pick_crp_at_imaging(tumor$study_id[[i]], tumor$imaging_date[[i]])
+    tumor$crp_at_imaging[[i]] &lt;- cimg$value
+    tumor$crp_date_at_imaging[[i]] &lt;- cimg$date
+  }
+
+  tumor %&gt;%
+    dplyr::mutate(
+      crp_pct_change_at_imaging = dplyr::if_else(
+        !is.na(.data$baseline_crp) &amp; .data$baseline_crp &gt; 0 &amp; !is.na(.data$crp_at_imaging),
+        100 * (.data$baseline_crp - .data$crp_at_imaging) / .data$baseline_crp,
+        NA_real_
+      ),
+      study_id = as.character(.data$study_id)
+    ) %&gt;%
+    dplyr::select(
+      study_id, baseline_sod, best_pct_change, max_shrinkage_pct, n_post_scans,
+      best_scan_set, imaging_date, baseline_crp, crp_at_imaging, crp_date_at_imaging,
+      crp_pct_change_at_imaging
+    ) %&gt;%
+    dplyr::arrange(.data$study_id)
+}
+
+# =============================================================================
+# R chunk: setup  (, include=FALSE)
+# =============================================================================
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.width = 7, fig.height = 5)
+set.seed(123)
+
+protocol_id &lt;- &quot;STUDY-21-001175&quot;
+data_cut &lt;- &quot;18 May 2026&quot; # date of the REDCap export read below
+protocol_version &lt;- &quot;3.0 (22 May 2023)&quot;
+nct_id &lt;- &quot;NCT05279690&quot;
+nct_url &lt;- &quot;https://clinicaltrials.gov/study/NCT05279690&quot;
+
+suppressPackageStartupMessages({
+  library(here)
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(lubridate)
+  library(ggplot2)
+  library(knitr)
+  library(kableExtra)
+  library(survival)
+  library(survminer)
+})
+
+# ---- Load REDCap export and label helpers ----
+source(here::here(&quot;scripts&quot;, &quot;protocol2101175_redcap_helpers.R&quot;))
+data_path &lt;- here::here(
+  &quot;data&quot;, &quot;clinical&quot;, &quot;protocol_2101175&quot;,
+  &quot;ProtocolNo2101175PRM_DATA_2026-05-18_2135.csv&quot;
+)
+raw &lt;- read_csv(data_path, show_col_types = FALSE)
+ctcae_term_map &lt;- load_ctcae_term_labels()
+
+# ---- Factor mappings (from REDCap companion script) ----
+# Safe recode: never assign a full vector into is.na(out) slots (avoids label corruption).
+map_chr &lt;- function(x, mapping) {
+  x_chr &lt;- as.character(x)
+  out &lt;- unname(mapping[x_chr])
+  unmatched &lt;- is.na(out) &amp; !is.na(x) &amp; x_chr != &quot;&quot;
+  if (any(unmatched)) {
+    out[unmatched] &lt;- paste0(&quot;Code &quot;, x_chr[unmatched])
+  }
+  out[is.na(x) | x_chr == &quot;&quot;] &lt;- NA_character_
+  out
+}
+
+# Stop knit if categorical table cells do not sum to the stated total N.
+assert_partition_sums &lt;- function(table_name, component_counts, total_n) {
+  comp &lt;- as.integer(component_counts)
+  if (any(is.na(comp))) {
+    stop(table_name, &quot;: missing component counts (NA).&quot;, call. = FALSE)
+  }
+  s &lt;- sum(comp)
+  if (s != total_n) {
+    stop(
+      sprintf(
+        &quot;%s: components (%s) sum to %d but total N = %d&quot;,
+        table_name,
+        paste(comp, collapse = &quot; + &quot;),
+        s,
+        total_n
+      ),
+      call. = FALSE
+    )
+  }
+  invisible(TRUE)
+}
+
+cohort_lab &lt;- c(
+  &quot;1&quot; = &quot;Cohort 1 low dose (0.6 mg BID)&quot;,
+  &quot;2&quot; = &quot;Cohort 1 high dose (0.6 mg TID)&quot;,
+  &quot;3&quot; = &quot;Cohort 2 (0.6 mg BID + nivolumab)&quot;
+)
+gender_lab &lt;- c(&quot;1&quot; = &quot;Male&quot;, &quot;2&quot; = &quot;Female&quot;, &quot;3&quot; = &quot;Other&quot;)
+race_lab &lt;- c(
+  &quot;1&quot; = &quot;Black&quot;, &quot;2&quot; = &quot;White&quot;, &quot;3&quot; = &quot;Asian&quot;, &quot;4&quot; = &quot;American Indian&quot;,
+  &quot;5&quot; = &quot;Hawaiian/Pacific Islander&quot;, &quot;6&quot; = &quot;Other/Unknown&quot;
+)
+ethnicity_lab &lt;- c(
+  &quot;1&quot; = &quot;Hispanic or Latino&quot;, &quot;2&quot; = &quot;NOT Hispanic or Latino&quot;, &quot;3&quot; = &quot;Unknown / Not Reported&quot;
+)
+ecog_lab &lt;- c(
+  &quot;0&quot; = &quot;0&quot;, &quot;1&quot; = &quot;1&quot;, &quot;2&quot; = &quot;2&quot;, &quot;3&quot; = &quot;3&quot;, &quot;4&quot; = &quot;4&quot;, &quot;-99&quot; = &quot;Not collected&quot;
+)
+enrolled_lab &lt;- c(&quot;0&quot; = &quot;No&quot;, &quot;1&quot; = &quot;Yes&quot;)
+status_lab &lt;- c(&quot;0&quot; = &quot;Alive&quot;, &quot;1&quot; = &quot;Dead&quot;, &quot;9&quot; = &quot;Lost to follow-up&quot;)
+ae_grade_lab &lt;- c(
+  &quot;1&quot; = &quot;1&quot;, &quot;2&quot; = &quot;2&quot;, &quot;3&quot; = &quot;3&quot;, &quot;4&quot; = &quot;4&quot;, &quot;5&quot; = &quot;5&quot;
+)
+sae_lab &lt;- c(&quot;0&quot; = &quot;No&quot;, &quot;1&quot; = &quot;Yes&quot;)
+attr_lab &lt;- c(
+  &quot;1&quot; = &quot;Unrelated&quot;, &quot;2&quot; = &quot;Unlikely&quot;, &quot;3&quot; = &quot;Possible&quot;, &quot;4&quot; = &quot;Probable&quot;, &quot;5&quot; = &quot;Definite&quot;, &quot;6&quot; = &quot;N/A&quot;
+)
+
+dat &lt;- raw %&gt;%
+  mutate(
+    study_id = as.integer(study_id),
+    cohort_label = map_chr(cohort, cohort_lab),
+    gender_label = map_chr(gender, gender_lab),
+    race_label = map_chr(race, race_lab),
+    ethnicity_label = map_chr(ethnicity, ethnicity_lab),
+    enrolled_label = map_chr(was_the_subject_enrolled, enrolled_lab),
+    ecog_label = map_chr(ecog_performance_status, ecog_lab),
+    subject_status_label = map_chr(subject_status_2, status_lab),
+    ae_grade_label = map_chr(aegrade, ae_grade_lab),
+    sae_label = map_chr(is_this_a_sae, sae_lab),
+    ae_attribution_label = map_chr(ae_attribution_colchicine, attr_lab),
+    crp_value = suppressWarnings(as.numeric(c_reactive_protein_value)),
+    ferritin_value_num = suppressWarnings(as.numeric(ferritin_value)),
+    esr_value_num = suppressWarnings(as.numeric(erythrocyte_sedimentation_value)),
+    date_of_birth_dt = suppressWarnings(ymd(date_of_birth)),
+    date_enrollment_dt = suppressWarnings(ymd(date_of_enrollment)),
+    date_final_status_dt = suppressWarnings(ymd(date_of_final_status)),
+    treatment_start_dt = suppressWarnings(ymd(treatment_start_date))
+  )
+
+# ---- Cohort / visit helpers ----
+baseline_events &lt;- c(
+  &quot;cycle_1_day_1__3_d_arm_1&quot;, &quot;cycle_1_day_1_arm_2&quot;, &quot;cycle_1_day_1_arm_3&quot;
+)
+post_baseline_events &lt;- c(
+  &quot;cycle_1_day_15__3_arm_1&quot;,
+  &quot;cycle_1_day_8_arm_2&quot;, &quot;cycle_1_day_15_arm_2&quot;,
+  &quot;cycle_1_day_8_arm_3&quot;, &quot;cycle_1_day_15_arm_3&quot;
+)
+screening_events &lt;- c(&quot;screening_28_days_arm_1&quot;, &quot;screening_arm_2&quot;, &quot;screening_arm_3&quot;)
+
+screen_disposition &lt;- build_protocol2101175_screen_disposition(dat)
+consented_ids &lt;- screen_disposition %&gt;%
+  filter(!is.na(consent_date)) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+enrolled_ids &lt;- screen_disposition %&gt;%
+  filter(enrolled) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+screen_fail_ids &lt;- screen_disposition %&gt;%
+  filter(screen_fail) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+
+enrolled_original_ids &lt;- screen_disposition %&gt;%
+  filter(enrolled, protocol_era == &quot;original&quot;) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+enrolled_amended_ids &lt;- screen_disposition %&gt;%
+  filter(enrolled, protocol_era == &quot;amended&quot;) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+km_eligible_ids &lt;- protocol2101175_km_eligible_ids(screen_disposition)
+
+consented_n &lt;- length(consented_ids)
+enrolled_n &lt;- length(enrolled_ids)
+enrolled_original_n &lt;- length(enrolled_original_ids)
+enrolled_amended_n &lt;- length(enrolled_amended_ids)
+km_eligible_n &lt;- length(km_eligible_ids)
+screen_fail_n &lt;- length(screen_fail_ids)
+screen_fail_original_n &lt;- screen_disposition %&gt;%
+  filter(screen_fail, protocol_era == &quot;original&quot;) %&gt;%
+  nrow()
+screen_fail_amended_n &lt;- screen_disposition %&gt;%
+  filter(screen_fail, protocol_era == &quot;amended&quot;) %&gt;%
+  nrow()
+screened_n &lt;- consented_n
+
+assert_partition_sums(
+  &quot;Accrual disposition (consented vs enrolled + screen-fail)&quot;,
+  c(enrolled_n, screen_fail_n),
+  consented_n
+)
+assert_partition_sums(
+  &quot;Enrolled patients by protocol schedule&quot;,
+  c(enrolled_original_n, enrolled_amended_n),
+  enrolled_n
+)
+assert_partition_sums(
+  &quot;Screen failures by protocol schedule&quot;,
+  c(screen_fail_original_n, screen_fail_amended_n),
+  screen_fail_n
+)
+
+screen_fail_summary &lt;- summarise_screen_fail_reasons(screen_disposition)
+
+# ---- CRP draw dates and treatment exposure ----
+crp_dated &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, !is.na(crp_value)) %&gt;%
+  transmute(
+    study_id, redcap_event_name, crp_value,
+    crp_date = as.Date(date_c_reactive_protein_co)
+  ) %&gt;%
+  distinct()
+
+ip_exposure &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids) %&gt;%
+  group_by(study_id) %&gt;%
+  summarise(
+    first_dose = min(as.Date(date_ip_dispensed), na.rm = TRUE),
+    therapy_end = coalesce(
+      first(na.omit(as.Date(discontinuation_from_protocol_therapy))),
+      first(na.omit(as.Date(date_of_discontinuation_from_protocol_activities)))
+    ),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  mutate(
+    schedule = if_else(study_id %in% enrolled_original_ids, &quot;Original&quot;, &quot;Fixed 2-week&quot;),
+    exposure_days = as.numeric(therapy_end - first_dose)
+  )
+if (any(is.na(ip_exposure$exposure_days))) stop(&quot;Missing exposure dates.&quot;, call. = FALSE)
+
+# Study day of each draw (day 1 = first dose); day 15 +/- 3 is the protocol window.
+crp_dated &lt;- crp_dated %&gt;%
+  left_join(ip_exposure %&gt;% select(study_id, first_dose, therapy_end), by = &quot;study_id&quot;) %&gt;%
+  mutate(
+    study_day = as.numeric(crp_date - first_dose) + if_else(crp_date &gt;= first_dose, 1, 0), # no day 0
+    phase = case_when(
+      redcap_event_name %in% screening_events ~ &quot;screening&quot;,
+      redcap_event_name %in% baseline_events ~ &quot;baseline&quot;,
+      redcap_event_name %in% post_baseline_events ~ &quot;cycle 1&quot;,
+      TRUE ~ &quot;later&quot;
+    ),
+    day8 = grepl(&quot;day_8&quot;, redcap_event_name),
+    out_of_window = phase == &quot;cycle 1&quot; &amp; (study_day &gt; 18 | crp_date &gt; therapy_end)
+  )
+out_of_window_ids &lt;- sort(unique(crp_dated$study_id[crp_dated$out_of_window]))
+
+# ---- Primary endpoint: max % CRP decline ----
+# Cycle 1 values are selected by visit label for all patients who completed 14 days (Section 12.4).
+# out_of_window_ids flags late day 15 samples; those patients are left out in a sensitivity analysis.
+crp_long &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, !is.na(crp_value)) %&gt;%
+  select(study_id, redcap_event_name, crp_value, cohort_label) %&gt;%
+  distinct()
+
+derive_crp_endpoint &lt;- function(id, d_long) {
+  sub &lt;- d_long %&gt;% filter(study_id == id)
+  base_row &lt;- sub %&gt;%
+    filter(redcap_event_name %in% baseline_events) %&gt;%
+    arrange(redcap_event_name) %&gt;%
+    slice(1)
+  if (nrow(base_row) == 0) {
+    base_row &lt;- sub %&gt;%
+      filter(redcap_event_name %in% screening_events) %&gt;%
+      arrange(redcap_event_name) %&gt;%
+      slice(1)
+  }
+  if (nrow(base_row) == 0) return(NULL)
+  baseline &lt;- base_row$crp_value[1]
+  if (is.na(baseline) || baseline &lt;= 0) return(NULL)
+  post &lt;- sub %&gt;%
+    filter(redcap_event_name %in% post_baseline_events) %&gt;%
+    pull(crp_value)
+  if (length(post) == 0) return(NULL)
+  # Analysis choice, not stated in the protocol: increases contribute 0% decline.
+  pct_declines &lt;- pmax(100 * (baseline - post) / baseline, 0)
+  tibble(
+    study_id = id,
+    baseline_crp_mg_l = baseline,
+    min_on_tx_crp_mg_l = min(post),
+    max_pct_decline = max(pct_declines),
+    n_crp_on_tx = length(post)
+  )
+}
+
+crp_endpoint &lt;- bind_rows(lapply(enrolled_ids, derive_crp_endpoint, crp_long))
+evaluable_efficacy_n &lt;- nrow(crp_endpoint)
+evaluable_toxicity_n &lt;- enrolled_n
+planned_evaluable_n &lt;- 15L
+
+# Primary one-sided t-test (protocol: alpha = 0.025 for Cohort 1 low dose)
+primary_test &lt;- if (evaluable_efficacy_n &gt;= 2) {
+  t.test(crp_endpoint$max_pct_decline, mu = 0, alternative = &quot;greater&quot;)
+} else {
+  NULL
+}
+
+primary_mean &lt;- mean(crp_endpoint$max_pct_decline, na.rm = TRUE)
+primary_sd &lt;- sd(crp_endpoint$max_pct_decline, na.rm = TRUE)
+primary_p &lt;- if (!is.null(primary_test)) primary_test$p.value else NA_real_
+primary_t &lt;- if (!is.null(primary_test)) primary_test$statistic else NA_real_
+primary_ci_low &lt;- if (!is.null(primary_test)) primary_test$conf.int[1] else NA_real_
+
+# ---- Post-hoc sensitivity analyses of the primary endpoint ----
+# Signed percent decline: positive = CRP fell, negative = CRP rose.
+signed_decline &lt;- function(from, to) 100 * (from - to) / from
+crp_sens &lt;- crp_endpoint %&gt;%
+  left_join(crp_dated %&gt;% filter(phase == &quot;screening&quot;) %&gt;% select(study_id, screening = crp_value), by = &quot;study_id&quot;) %&gt;%
+  left_join(crp_dated %&gt;% filter(phase == &quot;cycle 1&quot;, day8) %&gt;% select(study_id, c1d8 = crp_value), by = &quot;study_id&quot;) %&gt;%
+  left_join(crp_dated %&gt;% filter(phase == &quot;cycle 1&quot;, !day8) %&gt;% select(study_id, c1d15 = crp_value), by = &quot;study_id&quot;) %&gt;%
+  mutate(
+    signed_min = signed_decline(baseline_crp_mg_l, min_on_tx_crp_mg_l),
+    signed_d15 = signed_decline(baseline_crp_mg_l, c1d15),
+    signed_d8 = signed_decline(baseline_crp_mg_l, c1d8),
+    signed_pre = signed_decline(screening, baseline_crp_mg_l)
+  )
+if (nrow(crp_sens) != evaluable_efficacy_n || evaluable_efficacy_n != enrolled_n) {
+  stop(&quot;Sensitivity table row count changed.&quot;, call. = FALSE)
+}
+n_fell &lt;- sum(crp_sens$signed_min &gt; 0)
+n_rose &lt;- sum(crp_sens$signed_min &lt; 0)
+median_fall &lt;- median(crp_sens$signed_min[crp_sens$signed_min &gt; 0]) # descriptive, patients whose CRP fell
+# Exact one-sided sign test (post hoc): more falls than rises?
+p_sign &lt;- binom.test(n_fell, n_fell + n_rose, alternative = &quot;greater&quot;)$p.value
+assert_partition_sums(
+  &quot;CRP direction&quot;, c(n_fell, n_rose, sum(crp_sens$signed_min == 0)), evaluable_efficacy_n
+)
+
+# Exact one-sided Wilcoxon signed-rank by full sign enumeration (zeros dropped, midranks for ties).
+exact_signed_rank_p &lt;- function(v) {
+  v &lt;- v[v != 0]
+  r &lt;- rank(abs(v))
+  signs &lt;- as.matrix(expand.grid(rep(list(0:1), length(v))))
+  mean(signs %*% r &gt;= sum(r[v &gt; 0]) - 1e-9)
+}
+sens_row &lt;- function(label, v) {
+  v &lt;- v[!is.na(v)]
+  ci &lt;- t.test(v)$conf.int
+  tibble(
+    analysis = label, n = length(v), mean = mean(v), sd = sd(v),
+    ci_low = ci[1], ci_high = ci[2],
+    median = median(v), q1 = quantile(v, 0.25, names = FALSE), q3 = quantile(v, 0.75, names = FALSE),
+    p_t = t.test(v, alternative = &quot;greater&quot;)$p.value, p_w = exact_signed_rank_p(v)
+  )
+}
+floor0 &lt;- function(v) pmax(v, 0)
+has_screen &lt;- !is.na(crp_sens$screening)
+# The protocol calendar lists day 15 +/- 1 day; its footnote allows 3 days for all treatment visits.
+outside_1_day_ids &lt;- crp_dated %&gt;%
+  filter(study_id %in% crp_sens$study_id, str_detect(redcap_event_name, &quot;^cycle_1_day_15&quot;), abs(study_day - 15) &gt; 1) %&gt;%
+  pull(study_id) %&gt;%
+  sort()
+sens &lt;- list(
+  primary = sens_row(&quot;Primary analysis (rises counted as 0%)&quot;, crp_sens$max_pct_decline),
+  signed = sens_row(&quot;Rises included, lowest value&quot;, crp_sens$signed_min),
+  signed15 = sens_row(&quot;Rises included, day 15 value&quot;, crp_sens$signed_d15),
+  no12 = sens_row(&quot;Primary analysis without patient 12&quot;, crp_sens$max_pct_decline[crp_sens$study_id != 12]),
+  signed_no12 = sens_row(&quot;Rises included, lowest value, without patient 12&quot;, crp_sens$signed_min[crp_sens$study_id != 12]),
+  d8 = sens_row(&quot;Day 8 value only (rises counted as 0%)&quot;, floor0(crp_sens$signed_d8)),
+  d15 = sens_row(&quot;Day 15 value only (rises counted as 0%)&quot;, floor0(crp_sens$signed_d15)),
+  narrow = sens_row(
+    paste0(&quot;Primary analysis with a \u00b11-day window, without patients &quot;, paste(outside_1_day_ids, collapse = &quot;, &quot;)),
+    crp_sens$max_pct_decline[!crp_sens$study_id %in% outside_1_day_ids]
+  ),
+  on_time = sens_row(
+    paste0(&quot;Without patients &quot;, paste(out_of_window_ids, collapse = &quot; and &quot;), &quot;, late samples (rises counted as 0%)&quot;),
+    crp_sens$max_pct_decline[!crp_sens$study_id %in% out_of_window_ids]
+  ),
+  on_time_signed = sens_row(
+    paste0(&quot;Rises included, lowest value, without patients &quot;, paste(out_of_window_ids, collapse = &quot; and &quot;)),
+    crp_sens$signed_min[!crp_sens$study_id %in% out_of_window_ids]
+  ),
+  pre = sens_row(&quot;Before treatment: screening to day 1 (rises counted as 0%)&quot;, floor0(crp_sens$signed_pre)),
+  same = sens_row(&quot;On treatment, same patients (rises counted as 0%)&quot;, crp_sens$max_pct_decline[has_screen]),
+  pre_signed = sens_row(&quot;Before treatment: screening to day 1, rises included&quot;, crp_sens$signed_pre),
+  same_signed = sens_row(&quot;On treatment, same patients, rises included&quot;, crp_sens$signed_min[has_screen])
+)
+loo &lt;- bind_rows(lapply(crp_sens$study_id, function(id) {
+  sens_row(as.character(id), crp_sens$max_pct_decline[crp_sens$study_id != id])
+}))
+
+cohens_d_primary &lt;- if (evaluable_efficacy_n &gt;= 2 &amp;&amp; !is.na(primary_sd) &amp;&amp; primary_sd &gt; 0) {
+  primary_mean / primary_sd
+} else {
+  NA_real_
+}
+
+posthoc_power_pct &lt;- if (evaluable_efficacy_n &gt;= 2 &amp;&amp; !is.na(cohens_d_primary)) {
+  n &lt;- evaluable_efficacy_n
+  ncp &lt;- cohens_d_primary * sqrt(n)
+  t_crit &lt;- qt(1 - 0.025, df = n - 1)
+  (1 - pt(t_crit, df = n - 1, ncp = ncp)) * 100
+} else {
+  NA_real_
+}
+
+posthoc_power_at_planned_n_pct &lt;- if (!is.na(cohens_d_primary)) {
+  n &lt;- planned_evaluable_n
+  ncp &lt;- cohens_d_primary * sqrt(n)
+  t_crit &lt;- qt(1 - 0.025, df = n - 1)
+  (1 - pt(t_crit, df = n - 1, ncp = ncp)) * 100
+} else {
+  NA_real_
+}
+
+# ---- Patient-level master (one row per enrolled subject) ----
+# Demographics from screening visit; first non-missing value per field (not first table row).
+patient_master &lt;- tibble(study_id = enrolled_ids) %&gt;%
+  left_join(
+    dat %&gt;%
+      filter(study_id %in% enrolled_ids, redcap_event_name %in% screening_events) %&gt;%
+      group_by(study_id) %&gt;%
+      summarise(
+        gender_code = suppressWarnings(as.integer(first(na.omit(gender)))),
+        race_code = suppressWarnings(as.integer(first(na.omit(race)))),
+        ethnicity_code = suppressWarnings(as.integer(first(na.omit(ethnicity)))),
+        ecog_code = suppressWarnings(as.integer(first(na.omit(ecog_performance_status)))),
+        date_of_birth_dt = first(na.omit(date_of_birth_dt)),
+        date_enrollment_dt = first(na.omit(date_enrollment_dt)),
+        cohort_code = suppressWarnings(as.integer(first(na.omit(cohort)))),
+        .groups = &quot;drop&quot;
+      ),
+    by = &quot;study_id&quot;
+  ) %&gt;%
+  mutate(
+    gender_label = map_chr(gender_code, gender_lab),
+    race_label = map_chr(race_code, race_lab),
+    ethnicity_label = map_chr(ethnicity_code, ethnicity_lab),
+    ecog_label = map_chr(ecog_code, ecog_lab),
+    cohort_label = map_chr(cohort_code, cohort_lab),
+    age_years = if_else(
+      !is.na(date_of_birth_dt) &amp; !is.na(date_enrollment_dt),
+      floor(as.numeric(interval(date_of_birth_dt, date_enrollment_dt) / years(1))),
+      NA_real_
+    )
+  )
+
+if (nrow(patient_master) != enrolled_n) {
+  stop(&quot;patient_master row count does not match enrolled_n.&quot;, call. = FALSE)
+}
+
+baseline &lt;- patient_master
+
+# Prior therapies → therapy class (repeat instrument)
+prior_tx &lt;- dat %&gt;%
+  filter(
+    study_id %in% enrolled_ids,
+    redcap_repeat_instrument == &quot;prior_treatment_therapy&quot;,
+    prior_treatment_therapies != &quot;&quot;
+  ) %&gt;%
+  distinct(study_id, prior_treatment_therapies, therapy_start_date) %&gt;%
+  mutate(therapy_class = classify_prior_therapy(prior_treatment_therapies))
+
+therapy_class_levels &lt;- c(
+  &quot;Chemotherapy&quot;,
+  &quot;Immunotherapy&quot;,
+  &quot;Targeted therapy&quot;,
+  &quot;Radiation therapy&quot;,
+  &quot;Surgery&quot;,
+  &quot;Other&quot;
+)
+
+therapy_class_levels_table1 &lt;- c(
+  &quot;Chemotherapy&quot;,
+  &quot;Immunotherapy&quot;,
+  &quot;Targeted therapy&quot;,
+  &quot;Radiation therapy&quot;,
+  &quot;Surgery&quot;
+)
+
+prior_tx_by_patient &lt;- prior_tx %&gt;%
+  distinct(study_id, therapy_class) %&gt;%
+  filter(!is.na(therapy_class)) %&gt;%
+  mutate(received = TRUE) %&gt;%
+  pivot_wider(
+    names_from = therapy_class,
+    values_from = received,
+    values_fill = list(received = FALSE)
+  )
+
+for (col in therapy_class_levels) {
+  if (!col %in% names(prior_tx_by_patient)) {
+    prior_tx_by_patient[[col]] &lt;- FALSE
+  }
+}
+
+prior_tx_summary &lt;- prior_tx %&gt;%
+  group_by(therapy_class) %&gt;%
+  summarise(
+    `N patients` = n_distinct(study_id),
+    `N regimen entries` = n(),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  arrange(desc(`N patients`))
+
+# Systemic therapy line count approximation:
+# collapse same-date combinations into one regimen line and exclude RT/surgery/other.
+prior_systemic_lines &lt;- prior_tx %&gt;%
+  filter(therapy_class %in% c(&quot;Chemotherapy&quot;, &quot;Immunotherapy&quot;, &quot;Targeted therapy&quot;)) %&gt;%
+  mutate(systemic_start_date = suppressWarnings(ymd(therapy_start_date))) %&gt;%
+  group_by(study_id) %&gt;%
+  summarise(
+    n_systemic_lines = if_else(
+      any(!is.na(systemic_start_date)),
+      n_distinct(systemic_start_date[!is.na(systemic_start_date)]),
+      n_distinct(prior_treatment_therapies)
+    ),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  right_join(tibble(study_id = enrolled_ids), by = &quot;study_id&quot;) %&gt;%
+  mutate(n_systemic_lines = replace_na(n_systemic_lines, 0L))
+
+# ---- Adverse events ----
+# TRAE-only: attribution to colchicine is Possible / Probable / Definite.
+ae_all &lt;- dat %&gt;%
+  filter(
+    study_id %in% enrolled_ids,
+    ae_term_ctcaev5 != &quot;&quot;,
+    ae_attribution_colchicine %in% c(3, 4, 5)
+  ) %&gt;%
+  mutate(
+    ae_grade_num = suppressWarnings(as.numeric(aegrade)),
+    ae_term_display = ctcae_term_label(ae_term_ctcaev5, ctcae_term_map),
+    ae_other_text = if (&quot;if_you_entered_other_pleas&quot; %in% names(.))
+      trimws(as.character(if_you_entered_other_pleas))
+    else
+      NA_character_
+  ) %&gt;%
+  mutate(
+    ae_term_display = if_else(
+      !is.na(ae_other_text) &amp; ae_other_text != &quot;&quot; &amp;
+        (is.na(ae_term_display) |
+          stringr::str_detect(tolower(ae_term_display), &quot;^other|not elsewhere classified&quot;)),
+      ae_other_text,
+      ae_term_display
+    )
+  )
+
+ae_by_term_grade &lt;- ae_all %&gt;%
+  count(ae_term_display, ae_grade_label, name = &quot;n&quot;) %&gt;%
+  arrange(desc(n))
+
+# Worst CTCAE grade per patient per preferred term (do not count lower grades separately).
+ae_worst_per_patient &lt;- ae_all %&gt;%
+  filter(!is.na(ae_grade_num)) %&gt;%
+  group_by(study_id, ae_term_display) %&gt;%
+  slice_max(ae_grade_num, n = 1, with_ties = FALSE) %&gt;%
+  ungroup()
+
+ae_by_term_grade_patient &lt;- ae_worst_per_patient %&gt;%
+  count(ae_term_display, ae_grade_label, name = &quot;N patients&quot;) %&gt;%
+  mutate(`N (%)` = paste0(`N patients`, &quot; (&quot;, sprintf(&quot;%.1f&quot;, 100 * `N patients` / enrolled_n), &quot;%)&quot;)) %&gt;%
+  arrange(desc(`N patients`), ae_term_display, suppressWarnings(as.numeric(ae_grade_label)))
+
+ae_any_grade &lt;- ae_all %&gt;%
+  distinct(study_id, ae_term_display) %&gt;%
+  count(study_id, name = &quot;n_aes&quot;) %&gt;%
+  right_join(tibble(study_id = enrolled_ids), by = &quot;study_id&quot;) %&gt;%
+  mutate(n_aes = replace_na(n_aes, 0L))
+
+grade3plus_rate &lt;- ae_worst_per_patient %&gt;%
+  filter(ae_grade_num &gt;= 3) %&gt;%
+  distinct(study_id) %&gt;%
+  nrow() / enrolled_n * 100
+
+trae_patient_n &lt;- ae_all %&gt;%
+  distinct(study_id) %&gt;%
+  nrow()
+trae_patient_pct &lt;- 100 * trae_patient_n / enrolled_n
+
+trae_diarrhea_n &lt;- ae_worst_per_patient %&gt;%
+  filter(tolower(ae_term_display) == &quot;diarrhea&quot;) %&gt;%
+  distinct(study_id) %&gt;%
+  nrow()
+trae_diarrhea_pct &lt;- 100 * trae_diarrhea_n / enrolled_n
+
+# Helpers for inline text (also used in survival tables)
+fmt_p &lt;- function(p) {
+  if (is.na(p)) return(&quot;NA&quot;)
+  if (p &lt; 0.001) return(&quot;&lt;0.001&quot;)
+  format(round(p, 3), nsmall = 3)
+}
+fmt_num &lt;- function(x, digits = 1) format(round(x, digits), nsmall = digits)
+
+primary_result_text &lt;- paste0(
+  &quot;Mean maximum decline, &quot;, fmt_num(primary_mean), &quot;% (SD, &quot;, fmt_num(primary_sd), &quot;%); &quot;,
+  &quot;one-sided one-sample t-test versus 0: t=&quot;, fmt_num(primary_t, 2), &quot;, p=&quot;, fmt_p(primary_p),
+  &quot;. Met the post hoc threshold (α = 0.05) but not the protocol threshold (α = 0.025); primary endpoint not met.&quot;
+)
+if (!(primary_p &lt; 0.05 &amp;&amp; primary_p &gt;= 0.025)) stop(&quot;Primary result wording no longer fits the p-value.&quot;, call. = FALSE)
+
+# Tables and figures that appear in the paper carry the paper&#x27;s number; all others are numbered S1, S2, ...
+.tbl_n &lt;- 0L
+.fig_n &lt;- 0L
+tbl_cap &lt;- function(title, paper = NULL) {
+  if (is.null(paper)) {
+    .tbl_n &lt;&lt;- .tbl_n + 1L
+    paper &lt;- paste0(&quot;S&quot;, .tbl_n)
+  }
+  paste0(&quot;Table &quot;, paper, &quot;. &quot;, title)
+}
+fig_cap &lt;- function(title, paper = NULL) {
+  if (is.null(paper)) {
+    .fig_n &lt;&lt;- .fig_n + 1L
+    paper &lt;- paste0(&quot;S&quot;, .fig_n)
+  }
+  paste0(&quot;Figure &quot;, paper, &quot;. &quot;, title)
+}
+fmt_n_pct &lt;- function(n, d = enrolled_n) paste0(n, &quot; (&quot;, trimws(fmt_num(100 * n / d, 1)), &quot;%)&quot;)
+# sens and loo hold declines as positive numbers; the report shows change, so the sign is reversed.
+fmt_change &lt;- function(decline) {
+  x &lt;- round(-decline, 1)
+  ifelse(x == 0, &quot;0.0&quot;, sub(&quot;-&quot;, &quot;\u2212&quot;, sprintf(&quot;%+.1f&quot;, x)))
+}
+
+# ---- Survival / status (PFS/OS derived from RECIST, discontinuation, final status) ----
+# Restrict to original-schedule enrollments with serial imaging surveillance (Arm 1).
+surv_dat &lt;- build_protocol2101175_survival(dat, km_eligible_ids)
+
+# Best % change in target-lesion SOD (exploratory; patients with ≥2 scan sets)
+tumor_change &lt;- build_protocol2101175_tumor_change(dat, enrolled_ids)
+
+status_tbl &lt;- surv_dat %&gt;%
+  transmute(
+    study_id,
+    status = coalesce(final_status, &quot;Not recorded&quot;),
+    date_final = if_else(os_event, death_date, os_end_date)
+  )
+
+n_dead &lt;- sum(surv_dat$os_event, na.rm = TRUE)
+n_pfs_events &lt;- sum(surv_dat$pfs_event, na.rm = TRUE)
+
+surv_pfs &lt;- surv_dat %&gt;%
+  filter(!is.na(pfs_months), pfs_months &gt;= 0)
+
+surv_os &lt;- surv_dat %&gt;%
+  filter(!is.na(os_months), os_months &gt;= 0)
+
+fit_pfs &lt;- if (nrow(surv_pfs) &gt;= 3 &amp;&amp; sum(surv_pfs$pfs_event) &gt;= 1) {
+  survfit(Surv(pfs_months, pfs_event) ~ 1, data = surv_pfs)
+} else {
+  NULL
+}
+
+fit_os &lt;- if (nrow(surv_os) &gt;= 3 &amp;&amp; sum(surv_os$os_event) &gt;= 1) {
+  survfit(Surv(os_months, os_event) ~ 1, data = surv_os)
+} else {
+  NULL
+}
+
+median_surv_months &lt;- function(fit) {
+  if (is.null(fit)) return(list(median = NA_real_, lcl = NA_real_, ucl = NA_real_))
+  s &lt;- summary(fit)$table
+  # Single-stratum fits return a named vector, not a matrix
+  list(
+    median = unname(s[&quot;median&quot;]),
+    lcl = unname(s[&quot;0.95LCL&quot;]),
+    ucl = unname(s[&quot;0.95UCL&quot;])
+  )
+}
+
+pfs_med &lt;- median_surv_months(fit_pfs)
+os_med &lt;- median_surv_months(fit_os)
+
+pfs_os_tbl &lt;- surv_dat %&gt;%
+  transmute(
+    `Study ID` = study_id,
+    `Best RECIST on study` = coalesce(best_recist, &quot;Not assessed&quot;),
+    `PFS event` = case_when(
+      !pfs_event ~ &quot;Censored&quot;,
+      !is.na(progression_date) &amp; progression_date == pfs_event_date ~ &quot;Progression&quot;,
+      TRUE ~ &quot;Death&quot;
+    ),
+    `PFS (months)` = fmt_num(pfs_months, 1),
+    `OS event` = if_else(os_event, &quot;Death&quot;, &quot;Censored&quot;),
+    `OS (months)` = fmt_num(os_months, 1),
+    `Final status` = coalesce(final_status, &quot;Not recorded&quot;)
+  )
+
+ctr_table_style &lt;- function(kbl) {
+  kbl %&gt;%
+    kable_styling(bootstrap_options = c(&quot;striped&quot;, &quot;hover&quot;), full_width = FALSE) %&gt;%
+    row_spec(0, bold = TRUE, background = &quot;#D9E2F3&quot;)
+}
+
+# =============================================================================
+# R chunk: patient-chars-table  ()
+# =============================================================================
+n_male &lt;- sum(patient_master$gender_label == &quot;Male&quot;, na.rm = TRUE)
+n_female &lt;- sum(patient_master$gender_label == &quot;Female&quot;, na.rm = TRUE)
+n_sex_other &lt;- sum(patient_master$gender_label == &quot;Other&quot;, na.rm = TRUE)
+n_sex_unknown &lt;- sum(is.na(patient_master$gender_label), na.rm = TRUE)
+
+assert_partition_sums(
+  &quot;Patient characteristics: sex&quot;,
+  c(n_male, n_female, n_sex_other, n_sex_unknown),
+  enrolled_n
+)
+
+ecog01 &lt;- sum(patient_master$ecog_code %in% c(0, 1), na.rm = TRUE)
+ecog2p &lt;- sum(patient_master$ecog_code %in% c(2, 3, 4), na.rm = TRUE)
+ecog_unknown &lt;- enrolled_n - ecog01 - ecog2p
+
+assert_partition_sums(
+  &quot;Patient characteristics: ECOG&quot;,
+  c(ecog01, ecog2p, ecog_unknown),
+  enrolled_n
+)
+
+age_vec &lt;- patient_master$age_years[!is.na(patient_master$age_years)]
+age_med &lt;- if (length(age_vec)) median(age_vec) else NA_real_
+age_rng &lt;- if (length(age_vec)) range(age_vec) else c(NA_real_, NA_real_)
+n_age_known &lt;- length(age_vec)
+
+prior_med &lt;- median(prior_systemic_lines$n_systemic_lines, na.rm = TRUE)
+prior_rng &lt;- range(prior_systemic_lines$n_systemic_lines, na.rm = TRUE)
+
+therapy_class_rows &lt;- tibble(therapy_class = therapy_class_levels_table1) %&gt;%
+  left_join(
+    prior_tx %&gt;%
+      group_by(therapy_class) %&gt;%
+      summarise(`N patients` = n_distinct(study_id), .groups = &quot;drop&quot;),
+    by = &quot;therapy_class&quot;
+  ) %&gt;%
+  mutate(`N patients` = replace_na(`N patients`, 0L)) %&gt;%
+  mutate(
+    `Patient characteristics` = paste0(&quot;  &quot;, therapy_class, &quot;, n (%)&quot;),
+    Value = fmt_n_pct(`N patients`)
+  ) %&gt;%
+  select(`Patient characteristics`, Value)
+
+pat_chars &lt;- bind_rows(
+  tibble(
+    `Patient characteristics` = c(
+      &quot;Number enrolled (Cohort 1 low dose)&quot;,
+      &quot;Sex, male, n (%)&quot;,
+      &quot;Sex, female, n (%)&quot;,
+      &quot;Age at enrollment, median (range), years&quot;,
+      &quot;Performance status ECOG 0–1, n (%)&quot;,
+      &quot;Performance status ECOG ≥2, n (%)&quot;,
+      &quot;Prior systemic therapy lines, median (range), n&quot;
+    ),
+    Value = c(
+      as.character(enrolled_n),
+      fmt_n_pct(n_male),
+      fmt_n_pct(n_female),
+      if (n_age_known == 0) {
+        &quot;Not available&quot;
+      } else {
+        paste0(
+          fmt_num(age_med, 0), &quot; (&quot;, fmt_num(age_rng[1], 0), &quot;–&quot;, fmt_num(age_rng[2], 0), &quot;)&quot;
+        )
+      },
+      fmt_n_pct(ecog01),
+      fmt_n_pct(ecog2p),
+      if (length(prior_med) == 0 || is.na(prior_med)) {
+        &quot;Not available&quot;
+      } else {
+        paste0(prior_med, &quot; (&quot;, prior_rng[1], &quot;–&quot;, prior_rng[2], &quot;)&quot;)
+      }
+    )
+  ),
+  therapy_class_rows
+) %&gt;%
+  mutate(`Patient characteristics` = trimws(`Patient characteristics`))
+pat_chars %&gt;%
+  kbl(
+    caption = tbl_cap(&quot;Patient characteristics (Cohort 1 low dose). Patients could have received more than one type of prior therapy. Primary tumor type was not recorded in the trial database.&quot;, paper = 3),
+    col.names = c(&quot;Characteristic&quot;, &quot;Value&quot;),
+    align = c(&quot;l&quot;, &quot;l&quot;)
+  ) %&gt;%
+  ctr_table_style() %&gt;%
+  pack_rows(&quot;Demographics and performance status&quot;, 1, 6) %&gt;%
+  pack_rows(&quot;Prior therapy&quot;, 7, nrow(pat_chars))
+
+# =============================================================================
+# R chunk: crp-modifying-medications  ()
+# =============================================================================
+conmed &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, !is.na(medication)) %&gt;%
+  left_join(ip_exposure %&gt;% select(study_id, first_dose), by = &quot;study_id&quot;) %&gt;%
+  mutate(med = tolower(medication)) %&gt;%
+  # During cycle 1: started by day 18 (or start unknown) and not stopped before day 1.
+  filter(
+    is.na(conmed_start_date) | as.Date(conmed_start_date) &lt;= first_dose + 17,
+    is.na(conmed_end_date) | as.Date(conmed_end_date) &gt;= first_dose
+  )
+conmed_ids &lt;- function(pattern) {
+  ids &lt;- sort(unique(conmed$study_id[grepl(pattern, conmed$med)]))
+  # Counts only: patient-level medication histories could identify participants.
+  if (length(ids) == 0) &quot;None recorded&quot; else fmt_n_pct(length(ids))
+}
+tibble(
+  Exposure = c(
+    &quot;Nonsteroidal anti-inflammatory drug (ibuprofen)&quot;, &quot;Low-dose aspirin&quot;, &quot;Systemic corticosteroid&quot;,
+    &quot;Topical corticosteroid&quot;, &quot;Statin&quot;, &quot;Anti-infective drug&quot;, &quot;Other systemic anticancer therapy&quot;
+  ),
+  `Patients, n (%)` = c(
+    conmed_ids(&quot;ibuprofen|naproxen|celecoxib|ketorolac|meloxicam|diclofenac&quot;),
+    conmed_ids(&quot;aspirin|^asa$&quot;),
+    conmed_ids(&quot;prednis|dexameth|hydrocort|methylpred&quot;),
+    conmed_ids(&quot;betasol&quot;),
+    conmed_ids(&quot;statin$|statin &quot;),
+    conmed_ids(&quot;cillin|floxacin|mycin|cycline|cef|penem|sulfameth|trimethoprim|nitrofurantoin|nidazole|conazole|fungin|nystatin|quone|quine&quot;),
+    conmed_ids(&quot;mab$|platin|taxel|gemcitabine|capecitabine|tinib$|rubicin|tecan$&quot;)
+  )
+) %&gt;%
+  kbl(caption = tbl_cap(&quot;Recorded concomitant exposures during cycle 1 that may affect CRP.&quot;, paper = &quot;2 (last row)&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: primary-assessment-table  ()
+# =============================================================================
+primary_assess &lt;- tibble(
+  `Primary assessment` = c(
+    &quot;Title&quot;,
+    &quot;Number of patients who signed informed consent&quot;,
+    &quot;Number of patients enrolled&quot;,
+    &quot;Number of screen failures before enrollment&quot;,
+    &quot;Number evaluable for toxicity&quot;,
+    &quot;Number evaluable for primary efficacy (CRP)&quot;,
+    &quot;Evaluation method&quot;,
+    &quot;Primary analysis result (Cohort 1 low dose)&quot;
+  ),
+  Value = c(
+    &quot;Maximum percent decline in CRP from baseline (cycle 1 day 1) during post-baseline C1 on-treatment visits&quot;,
+    as.character(consented_n),
+    as.character(enrolled_n),
+    as.character(screen_fail_n),
+    as.character(evaluable_toxicity_n),
+    as.character(evaluable_efficacy_n),
+    &quot;Peripheral blood CRP (mg/L) at cycle 1 visits; baseline = cycle 1 day 1; lowest value at the day 8 or day 15 visit used for maximum decline; rises counted as 0%.&quot;,
+    primary_result_text
+  )
+)
+primary_assess %&gt;%
+  kbl(
+    caption = tbl_cap(&quot;Primary assessment method.&quot;, paper = 4),
+    col.names = c(&quot;Primary assessment&quot;, &quot;Value&quot;),
+    align = c(&quot;l&quot;, &quot;l&quot;)
+  ) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: waterfall-plot  (, fig.width = 7, fig.height = 4.6, dpi = 300, fig.cap=fig_cap(&quot;Percent change in C-reactive protein (CRP) from cycle 1 day 1 to the lowest cycle 1 follow-up value, by patient. Bars below zero show a fall and bars above zero show a rise. Asterisks mark patients 8 and 11, whose only follow-up value was drawn late (patient 8, day 33, the cycle 2 test; patient 11, day 34, after colchicine had stopped); both are included in the primary analysis. Abbreviation: CRP, C-reactive protein.&quot;, paper = 1))
+# =============================================================================
+fig1 &lt;- crp_sens %&gt;%
+  mutate(
+    change = -signed_min,
+    id_lab = paste0(study_id, if_else(study_id %in% out_of_window_ids, &quot;*&quot;, &quot;&quot;)),
+    id_lab = reorder(factor(id_lab), change)
+  ) %&gt;%
+  ggplot(aes(id_lab, change, fill = change &lt; 0)) +
+  geom_col(width = 0.72) +
+  geom_hline(yintercept = 0, linewidth = 0.5) +
+  geom_text(aes(label = sprintf(&quot;%+.0f%%&quot;, change), vjust = if_else(change &lt; 0, 1.4, -0.5)), size = 3.6) +
+  scale_fill_manual(values = c(`TRUE` = &quot;#2C6FAC&quot;, `FALSE` = &quot;#C8553D&quot;), guide = &quot;none&quot;) +
+  scale_y_continuous(expand = expansion(mult = 0.1)) +
+  labs(x = &quot;Patient&quot;, y = &quot;Change in CRP (%)&quot;) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.x = element_blank(), panel.grid.minor = element_blank())
+fig1
+
+# =============================================================================
+# R chunk: crp-longitudinal-plot  (, fig.width = 8, fig.height = 7.2, dpi = 300, fig.cap = fig_cap(&quot;C-reactive protein (CRP) from screening through the cycle 1 day 15 visit, one panel per patient, plotted by actual day of blood draw (day 1 = first dispensing). Numbers are CRP values in mg/L; vertical scales differ between panels. Open circles, before treatment; filled circles, cycle 1 follow-up; crosses, day 15 visit values drawn late (days 33 and 34). The trial database has no screening value for patient 3, a value below 5 mg/L for patient 7, and values drawn 17 to 21 days before registration for patients 8, 9 and 11. Abbreviation: CRP, C-reactive protein.&quot;, paper = 2))
+# =============================================================================
+fig2 &lt;- crp_dated %&gt;%
+  filter(phase != &quot;later&quot;) %&gt;%
+  mutate(
+    kind = case_when(phase != &quot;cycle 1&quot; ~ &quot;pre&quot;, out_of_window ~ &quot;out&quot;, TRUE ~ &quot;on&quot;),
+    panel = factor(paste(&quot;Patient&quot;, study_id), levels = paste(&quot;Patient&quot;, enrolled_ids))
+  ) %&gt;%
+  arrange(study_id, study_day) %&gt;%
+  group_by(study_id) %&gt;%
+  # Value labels sit below low points and above high points; midway points on a slope get a label to the right.
+  mutate(
+    from_prev = sign(crp_value - lag(crp_value)), to_next = sign(lead(crp_value) - crp_value),
+    slope = !is.na(from_prev) &amp; !is.na(to_next) &amp; from_prev == to_next,
+    below = if_else(slope, to_next &gt; 0, coalesce(from_prev &lt; 0, TRUE) &amp; coalesce(to_next &gt; 0, TRUE)),
+    label_y = case_when(slope &amp; below ~ 1.15, slope ~ -0.15, below ~ 1.6, TRUE ~ -0.6),
+    label_x = if_else(slope, -0.12, 0.5)
+  ) %&gt;%
+  ungroup() %&gt;%
+  ggplot(aes(study_day, crp_value)) +
+  geom_vline(xintercept = 1, linetype = &quot;dashed&quot;, linewidth = 0.4, color = &quot;grey45&quot;) +
+  geom_line(color = &quot;#2C6FAC&quot;, linewidth = 0.7) +
+  geom_label(
+    aes(label = sprintf(&quot;%.1f&quot;, crp_value), vjust = label_y, hjust = label_x),
+    size = 2.9, fill = &quot;white&quot;, border.colour = NA, label.padding = unit(0.06, &quot;lines&quot;)
+  ) +
+  geom_point(aes(shape = kind), size = 2.4, stroke = 0.9, color = &quot;#1F4E79&quot;, fill = &quot;white&quot;) +
+  scale_shape_manual(values = c(pre = 21, on = 16, out = 4), guide = &quot;none&quot;) +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0.12, 0.18))) +
+  scale_x_continuous(expand = expansion(mult = 0.16)) +
+  facet_wrap(~panel, scales = &quot;free_y&quot;, ncol = 4) +
+  labs(x = &quot;Study day&quot;, y = &quot;CRP (mg/L)&quot;) +
+  theme_bw(base_size = 11) +
+  theme(panel.grid.minor = element_blank(), strip.background = element_rect(fill = &quot;grey93&quot;))
+fig2
+
+# =============================================================================
+# R chunk: sae-deaths  ()
+# =============================================================================
+# All serious adverse events and deaths in enrolled patients, whatever the attribution.
+sae &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, is_this_a_sae == 1) %&gt;%
+  mutate(term = ctcae_term_label(ae_term_ctcaev5, ctcae_term_map))
+# Deaths are recorded as a final status or, for some patients, only as free text on the study-removal form.
+deaths &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids) %&gt;%
+  transmute(study_id, death_date = case_when(
+    subject_status_2 == 1 ~ date_final_status_dt,
+    grepl(&quot;passed away&quot;, please_explain_other_reaso, ignore.case = TRUE) ~ as.Date(date_of_discontinuation_from_protocol_activities)
+  )) %&gt;%
+  filter(!is.na(death_date)) %&gt;%
+  group_by(study_id) %&gt;%
+  summarise(death_date = min(death_date), .groups = &quot;drop&quot;) %&gt;%
+  left_join(ip_exposure %&gt;% select(study_id, therapy_end), by = &quot;study_id&quot;) %&gt;%
+  mutate(days_after = as.numeric(death_date - therapy_end))
+sae3_ids &lt;- unique(sae$study_id[sae$aegrade == 3])
+fatal &lt;- sae %&gt;% filter(aegrade == 5)
+other_deaths &lt;- deaths %&gt;% filter(!study_id %in% fatal$study_id, days_after &lt;= 30) %&gt;% arrange(study_id)
+# The sentence below is fixed text, so stop if the data no longer support it.
+stopifnot(
+  all(sae$ae_attribution_label == &quot;Unrelated&quot;), length(sae3_ids) == 2, all(sae$aegrade %in% c(3, 5)),
+  nrow(fatal) == 1, fatal$study_id %in% sae3_ids, tolower(fatal$term) == &quot;myocardial infarction&quot;, nrow(other_deaths) == 2
+)
+
+# =============================================================================
+# R chunk: toxicity-ae-patient-incidence  (, eval=nrow(ae_by_term_grade_patient) &gt; 0)
+# =============================================================================
+ae_by_term_grade_patient %&gt;%
+  rename(`Adverse event (CTCAE v5)` = ae_term_display, Grade = ae_grade_label) %&gt;%
+  mutate(Grade = paste0(&quot;Grade &quot;, Grade)) %&gt;%
+  select(`Adverse event (CTCAE v5)`, Grade, `N (%)`) %&gt;%
+  kbl(caption = tbl_cap(paste0(
+    &quot;Treatment-related adverse events by CTCAE v5 preferred term and worst grade per patient (N = &quot;,
+    enrolled_n,
+    &quot;). Patients with a treatment-related grade \u22653 event: &quot;,
+    round(grade3plus_rate, 0),
+    &quot;%.&quot;
+  ), paper = 5)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: ferritin-pairs  ()
+# =============================================================================
+has_ferritin &lt;- function(events) unique(dat$study_id[dat$study_id %in% enrolled_ids &amp; dat$redcap_event_name %in% events &amp; !is.na(dat$ferritin_value_num)])
+ferritin_pairs_n &lt;- length(intersect(has_ferritin(baseline_events), has_ferritin(post_baseline_events)))
+
+# =============================================================================
+# R chunk: screen-failure-table  ()
+# =============================================================================
+if (nrow(screen_fail_summary) &gt; 0) {
+  screen_fail_summary %&gt;%
+    mutate(
+      `N (%)` = paste0(`N`, &quot; (&quot;, trimws(fmt_num(100 * `N` / consented_n, 1)), &quot;% of consented)&quot;),
+      # Plain wording for the free-text entries; dates are removed.
+      Details = Details %&gt;%
+        str_replace(&quot;^Screening category: Patient decision to discontinue$&quot;, &quot;Patient chose not to continue&quot;) %&gt;%
+        str_remove_all(&quot;\\s*\\(\\d{1,2}/\\d{1,2}/\\d{2,4}\\)&quot;) %&gt;%
+        str_replace(&quot;ICF signing - SAE&quot;, &quot;informed consent signing – serious adverse event&quot;)
+    ) %&gt;%
+    select(`Screen-failure reason`, N, `N (%)`, Details) %&gt;%
+    kbl(
+      caption = tbl_cap(&quot;Reasons for screen failure before enrollment.&quot;, paper = 6),
+      col.names = c(&quot;Screen-failure reason&quot;, &quot;N&quot;, &quot;N (%)&quot;, &quot;Details&quot;),
+      align = c(&quot;l&quot;, &quot;r&quot;, &quot;r&quot;, &quot;l&quot;)
+    ) %&gt;%
+    ctr_table_style()
+}
+
+# =============================================================================
+# R chunk: endpoint-direction-table  ()
+# =============================================================================
+pct_change &lt;- function(decline) paste0(fmt_change(decline), &quot;%&quot;)
+change_table &lt;- function(keys, first_col, first_name, counted) {
+  bind_rows(sens[keys]) %&gt;%
+    transmute(
+      !!first_name := first_col,
+      `How increases are counted` = counted,
+      N = n,
+      `Mean change in CRP (95% CI)` = paste0(
+        pct_change(mean), &quot; (&quot;, pct_change(ci_high), &quot; to &quot;, pct_change(ci_low), &quot;)&quot;
+      ),
+      `Median change` = pct_change(median),
+      `One-sided p for a fall` = vapply(p_t, fmt_p, character(1))
+    )
+}
+change_table(
+  c(&quot;pre&quot;, &quot;pre_signed&quot;, &quot;primary&quot;, &quot;signed&quot;),
+  c(&quot;Before colchicine (screening to day 1)&quot;, &quot;&quot;, &quot;Cycle 1 (day 1 to lowest value at the day 8 or day 15 visit)&quot;, &quot;&quot;),
+  &quot;Interval&quot;,
+  c(
+    &quot;Bounded: increases count as 0%&quot;, &quot;Bidirectional: increases count as positive values&quot;,
+    &quot;Bounded: increases count as 0% (primary analysis)&quot;, &quot;Bidirectional: increases count as positive values&quot;
+  )
+) %&gt;%
+  kbl(caption = tbl_cap(&quot;Change in CRP before and during colchicine.&quot;, paper = 7)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: other-change-table  ()
+# =============================================================================
+change_table(
+  c(&quot;d15&quot;, &quot;signed15&quot;, &quot;no12&quot;, &quot;signed_no12&quot;, &quot;on_time&quot;, &quot;on_time_signed&quot;),
+  c(
+    &quot;Day 15 value only (avoids choosing the lowest value)&quot;, &quot;&quot;,
+    &quot;Without patient 12 (largest fall, from an unrepeated day 1 value)&quot;, &quot;&quot;,
+    &quot;Without patients 8 and 11 (sampled after the 2-week period)&quot;, &quot;&quot;
+  ),
+  &quot;Analysis and reason&quot;,
+  rep(c(&quot;Bounded: increases count as 0%&quot;, &quot;Bidirectional: increases count as positive values&quot;), 3)
+) %&gt;%
+  kbl(caption = tbl_cap(&quot;Sensitivity analyses of the change in CRP.&quot;, paper = 8)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: km-pfs  (, dpi = 300, fig.cap=fig_cap(paste0(&quot;Progression-free survival (Kaplan–Meier) from treatment start among patients enrolled under the original colchicine schedule with surveillance imaging (n = &quot;, km_eligible_n, &quot;). PFS events: RECIST PD, discontinuation for progression, or death. Abbreviations: PFS, progression-free survival; PD, progressive disease; RECIST, Response Evaluation Criteria in Solid Tumors.&quot;), paper = 3), eval=!is.null(fit_pfs))
+# =============================================================================
+if (!is.null(fit_pfs)) {
+  ggsurvplot(
+    fit_pfs,
+    data = surv_pfs,
+    risk.table = TRUE,
+    conf.int = TRUE,
+    xlab = &quot;Months from treatment start&quot;,
+    ylab = &quot;Progression-free survival probability&quot;,
+    title = &quot;Exploratory progression-free survival&quot;,
+    legend = &quot;none&quot;,
+    risk.table.height = 0.25
+  )
+}
+
+# =============================================================================
+# R chunk: tumor-waterfall-plot  (, fig.width = 8.6, fig.height = 3.9, dpi = 450, fig.cap=fig_cap(&quot;Best percent change in target-lesion sum of diameters during continued colchicine among the five patients on the original schedule who reached restaging (exploratory). Blue bars, shrinkage; orange bars, growth. Table shows best-response scan timing, CRP percent change from baseline to within +/-21 days of the best scan, and prior immunotherapy with months from last IO dose to C1D1 (*dual ipilimumab plus nivolumab). Abbreviations: CRP, C-reactive protein; IO, immunotherapy; SOD, sum of diameters.&quot;, paper = 4))
+# =============================================================================
+suppressPackageStartupMessages({
+  if (!requireNamespace(&quot;patchwork&quot;, quietly = TRUE)) stop(&quot;Install patchwork&quot;)
+  if (!requireNamespace(&quot;gridExtra&quot;, quietly = TRUE)) stop(&quot;Install gridExtra&quot;)
+  if (!requireNamespace(&quot;gtable&quot;, quietly = TRUE)) stop(&quot;Install gtable&quot;)
+})
+# Prior IO: concurrent agents joined with &quot;+&quot;; sequential lines show latest only
+io_rx_pat &lt;- &quot;(pembrolizumab|nivolumab|ipilimumab|atezolizumab|durvalumab|avelumab|cemiplimab)&quot;
+io_display_order &lt;- c(
+  &quot;ipilimumab&quot;, &quot;nivolumab&quot;, &quot;pembrolizumab&quot;, &quot;atezolizumab&quot;,
+  &quot;durvalumab&quot;, &quot;avelumab&quot;, &quot;cemiplimab&quot;
+)
+normalize_io &lt;- function(x) {
+  dplyr::recode(
+    tolower(x),
+    pembrolizumab = &quot;pembrolizumab&quot;,
+    nivolumab = &quot;nivolumab&quot;,
+    ipilimumab = &quot;ipilimumab&quot;,
+    atezolizumab = &quot;atezolizumab&quot;,
+    .default = tolower(x)
+  )
+}
+format_latest_io_regimen &lt;- function(drugs, start_dt, end_dt) {
+  drugs &lt;- normalize_io(drugs)
+  n &lt;- length(drugs)
+  if (n == 0) return(NA_character_)
+  if (n == 1) return(drugs[[1]])
+  ord &lt;- order(start_dt, drugs)
+  drugs &lt;- drugs[ord]
+  start_dt &lt;- start_dt[ord]
+  end_dt &lt;- end_dt[ord]
+  line_id &lt;- integer(n)
+  line_id[[1]] &lt;- 1L
+  cur_line &lt;- 1L
+  for (i in seq_len(n)[-1]) {
+    overlaps_cur &lt;- any(
+      start_dt[[i]] &lt;= end_dt[line_id == cur_line] &amp;
+        start_dt[line_id == cur_line] &lt;= end_dt[[i]]
+    )
+    if (overlaps_cur) {
+      line_id[[i]] &lt;- cur_line
+    } else {
+      cur_line &lt;- cur_line + 1L
+      line_id[[i]] &lt;- cur_line
+    }
+  }
+  line_end &lt;- vapply(unique(line_id), function(L) max(end_dt[line_id == L]), as.Date(NA))
+  latest_line &lt;- unique(line_id)[which.max(line_end)]
+  latest_drugs &lt;- unique(drugs[line_id == latest_line])
+  latest_drugs &lt;- latest_drugs[order(match(latest_drugs, io_display_order))]
+  paste(latest_drugs, collapse = &quot; + &quot;)
+}
+# Calendar days from most recent cycle IP start (not a fixed-length protocol visit day)
+cycle_day_label &lt;- function(dt, cycle_df) {
+  if (is.na(dt) || nrow(cycle_df) == 0) return(NA_character_)
+  eligible &lt;- cycle_df %&gt;% dplyr::filter(.data$cycle_start &lt;= dt)
+  if (nrow(eligible) == 0) return(NA_character_)
+  row &lt;- eligible %&gt;% dplyr::slice_max(.data$cycle_start, n = 1, with_ties = FALSE)
+  day &lt;- as.integer(dt - row$cycle_start[[1]]) + 1L
+  paste0(&quot;C&quot;, row$cycle[[1]], &quot;D&quot;, day)
+}
+
+cycle_starts &lt;- dat %&gt;%
+  filter(
+    study_id %in% as.character(tumor_change$study_id),
+    !is.na(date_ip_dispensed)
+  ) %&gt;%
+  mutate(
+    study_id = as.character(study_id),
+    cycle = dplyr::case_when(
+      stringr::str_detect(redcap_event_name, &quot;cycle_1&quot;) ~ 1L,
+      stringr::str_detect(redcap_event_name, &quot;cycle_2&quot;) ~ 2L,
+      stringr::str_detect(redcap_event_name, &quot;cycle_3&quot;) ~ 3L,
+      stringr::str_detect(redcap_event_name, &quot;cycle_4&quot;) ~ 4L,
+      stringr::str_detect(redcap_event_name, &quot;cycle_5&quot;) ~ 5L,
+      stringr::str_detect(redcap_event_name, &quot;cycle_6&quot;) ~ 6L,
+      TRUE ~ NA_integer_
+    )
+  ) %&gt;%
+  filter(!is.na(cycle)) %&gt;%
+  group_by(study_id, cycle) %&gt;%
+  summarise(cycle_start = min(date_ip_dispensed), .groups = &quot;drop&quot;)
+
+tx_index &lt;- dat %&gt;%
+  filter(study_id %in% as.character(tumor_change$study_id)) %&gt;%
+  group_by(study_id = as.character(study_id)) %&gt;%
+  summarise(
+    index_date = dplyr::coalesce(
+      suppressWarnings(min(.data$date_ip_dispensed, na.rm = TRUE)),
+      suppressWarnings(min(.data$date_of_enrollment, na.rm = TRUE))
+    ),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  mutate(index_date = if_else(is.infinite(.data$index_date), as.Date(NA), .data$index_date))
+
+prior_io &lt;- dat %&gt;%
+  filter(
+    study_id %in% as.character(tumor_change$study_id),
+    redcap_repeat_instrument == &quot;prior_treatment_therapy&quot;,
+    !is.na(prior_treatment_therapies),
+    prior_treatment_therapies != &quot;&quot;
+  ) %&gt;%
+  mutate(
+    study_id = as.character(study_id),
+    therapy_l = tolower(coalesce(prior_treatment_therapies, &quot;&quot;)),
+    drug = stringr::str_extract(.data$therapy_l, io_rx_pat),
+    start_dt = .data$therapy_start_date,
+    end_dt = dplyr::coalesce(.data$therapy_end_date, .data$therapy_start_date)
+  ) %&gt;%
+  filter(!is.na(.data$drug)) %&gt;%
+  arrange(study_id, .data$start_dt, .data$drug) %&gt;%
+  group_by(study_id) %&gt;%
+  summarise(
+    io_regimen = format_latest_io_regimen(.data$drug, .data$start_dt, .data$end_dt),
+    last_io_dose = max(.data$end_dt, na.rm = TRUE),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  left_join(tx_index, by = &quot;study_id&quot;) %&gt;%
+  mutate(
+    months_since_last_io = as.numeric(.data$index_date - .data$last_io_dose) / 30.44,
+    dual_io = !is.na(.data$io_regimen) &amp; stringr::str_detect(.data$io_regimen, &quot;\\+&quot;)
+  )
+
+scan_cd_map &lt;- tumor_change %&gt;%
+  mutate(study_id = as.character(study_id)) %&gt;%
+  left_join(
+    dat %&gt;%
+      filter(study_id %in% as.integer(tumor_change$study_id)) %&gt;%
+      transmute(
+        study_id = as.character(study_id),
+        assess_date = dplyr::coalesce(
+          .data$date_of_target_lesions_eva,
+          .data$date_of_overall_response
+        )
+      ) %&gt;%
+      filter(!is.na(.data$assess_date)) %&gt;%
+      distinct() %&gt;%
+      arrange(.data$study_id, .data$assess_date) %&gt;%
+      group_by(.data$study_id) %&gt;%
+      summarise(first_scan_date = dplyr::first(.data$assess_date), .groups = &quot;drop&quot;),
+    by = &quot;study_id&quot;
+  ) %&gt;%
+  rowwise() %&gt;%
+  mutate(
+    first_scan_cd = cycle_day_label(
+      first_scan_date,
+      cycle_starts %&gt;% filter(study_id == .env$study_id)
+    ),
+    scan_cd = cycle_day_label(
+      imaging_date,
+      cycle_starts %&gt;% filter(study_id == .env$study_id)
+    ),
+    crp_cd = cycle_day_label(
+      crp_date_at_imaging,
+      cycle_starts %&gt;% filter(study_id == .env$study_id)
+    )
+  ) %&gt;%
+  ungroup() %&gt;%
+  select(study_id, first_scan_cd, scan_cd, crp_cd)
+
+tumor_waterfall_dat &lt;- tumor_change %&gt;%
+  mutate(study_id = as.character(study_id)) %&gt;%
+  left_join(prior_io, by = &quot;study_id&quot;) %&gt;%
+  left_join(scan_cd_map, by = &quot;study_id&quot;) %&gt;%
+  mutate(
+    plot_y = best_pct_change,
+    direction = if_else(best_pct_change &lt; 0, &quot;Shrinkage&quot;, &quot;Growth&quot;),
+    bar_lab = sprintf(&quot;%+.0f%%&quot;, best_pct_change),
+    dual_io = dplyr::coalesce(dual_io, FALSE),
+    highlight = best_pct_change &lt; 0 &amp; dual_io,
+    id_lab = if_else(highlight, paste0(study_id, &quot;*&quot;), as.character(study_id)),
+    crp_change_lab = case_when(
+      is.na(baseline_crp) | is.na(crp_at_imaging) | is.na(crp_pct_change_at_imaging) ~ &quot;NE&quot;,
+      crp_pct_change_at_imaging &gt;= 0 ~ paste0(&quot;\u2193&quot;, sprintf(&quot;%.0f&quot;, crp_pct_change_at_imaging), &quot;%&quot;),
+      TRUE ~ paste0(&quot;\u2191&quot;, sprintf(&quot;%.0f&quot;, abs(crp_pct_change_at_imaging)), &quot;%&quot;)
+    ),
+    prior_io_short = case_when(
+      is.na(io_regimen) | io_regimen == &quot;&quot; ~ NA_character_,
+      TRUE ~ io_regimen %&gt;%
+        stringr::str_replace_all(&quot;ipilimumab&quot;, &quot;ipi&quot;) %&gt;%
+        stringr::str_replace_all(&quot;nivolumab&quot;, &quot;nivo&quot;) %&gt;%
+        stringr::str_replace_all(&quot;pembrolizumab&quot;, &quot;pembro&quot;) %&gt;%
+        stringr::str_replace_all(&quot;atezolizumab&quot;, &quot;atezo&quot;)
+    ),
+    prior_io_lab = case_when(
+      is.na(prior_io_short) ~ &quot;None&quot;,
+      is.na(months_since_last_io) ~ prior_io_short,
+      TRUE ~ paste0(
+        prior_io_short,
+        &quot; (&quot;, sprintf(&quot;%.0f&quot;, months_since_last_io), &quot; mo before C1D1)&quot;
+      )
+    )
+  ) %&gt;%
+  mutate(study_id = reorder(factor(study_id), best_pct_change))
+
+if (nrow(tumor_waterfall_dat) &gt; 0) {
+  p_tumor_waterfall &lt;- ggplot(
+    tumor_waterfall_dat,
+    aes(x = study_id, y = plot_y, fill = direction)
+  ) +
+    geom_col(width = 0.7) +
+    geom_hline(yintercept = 0, linewidth = 0.5) +
+    geom_text(
+      aes(
+        label = bar_lab,
+        vjust = if_else(plot_y &gt;= 0, -0.4, 1.4)
+      ),
+      size = 3.7,
+      fontface = &quot;bold&quot;
+    ) +
+    scale_x_discrete(labels = setNames(
+      tumor_waterfall_dat$id_lab,
+      as.character(tumor_waterfall_dat$study_id)
+    )) +
+    scale_fill_manual(
+      values = c(&quot;Shrinkage&quot; = &quot;#2C6FAC&quot;, &quot;Growth&quot; = &quot;#C75B39&quot;),
+      guide = &quot;none&quot;
+    ) +
+    scale_y_continuous(expand = expansion(mult = c(0.14, 0.16))) +
+    labs(
+      x = &quot;Study ID&quot;,
+      y = &quot;Best % SOD change&quot;
+    ) +
+    theme_minimal(base_size = 11.5) +
+    theme(
+      panel.grid.major.x = element_blank(),
+      axis.title = element_text(size = 11, face = &quot;bold&quot;),
+      axis.text = element_text(size = 11),
+      plot.margin = margin(6, 8, 6, 6)
+    )
+
+  tumor_annot_tbl &lt;- tumor_waterfall_dat %&gt;%
+    arrange(best_pct_change) %&gt;%
+    transmute(
+      ID = if_else(highlight, paste0(as.character(study_id), &quot;*&quot;), as.character(study_id)),
+      `Best scan` = dplyr::coalesce(scan_cd, &quot;NE&quot;),
+      `CRP change` = crp_change_lab,
+      `Prior IO` = prior_io_lab
+    )
+
+  tbl_theme &lt;- gridExtra::ttheme_minimal(
+    base_size = 10,
+    padding = grid::unit(c(2.4, 3), &quot;mm&quot;),
+    core = list(fg_params = list(hjust = 0, x = 0.02)),
+    colhead = list(
+      fg_params = list(fontface = 2, hjust = 0, x = 0.02),
+      bg_params = list(fill = &quot;#D9E2F3&quot;)
+    )
+  )
+  tg &lt;- gridExtra::tableGrob(tumor_annot_tbl, rows = NULL, theme = tbl_theme)
+  # Highlight ID 4* row (first data row after header)
+  tg &lt;- gtable::gtable_add_grob(
+    tg,
+    grid::rectGrob(gp = grid::gpar(fill = &quot;#E8F1FB&quot;, col = NA)),
+    t = 2, b = 2, l = 1, r = ncol(tumor_annot_tbl), z = 0, name = &quot;hl&quot;
+  )
+
+  p_tumor_joint &lt;- patchwork::wrap_plots(
+    p_tumor_waterfall,
+    patchwork::wrap_elements(full = tg),
+    widths = c(1, 1.08)
+  )
+
+  print(p_tumor_joint)
+  # Keep plot object for PNG export helpers
+  p_tumor_waterfall &lt;- p_tumor_joint
+} else {
+  p_tumor_waterfall &lt;- NULL
+  plot.new()
+  text(0.5, 0.5, &quot;No evaluable tumor-change data&quot;)
+}
+
+# =============================================================================
+# R chunk: accrual-disposition-table  ()
+# =============================================================================
+accrual_overview &lt;- tibble(
+  Disposition = c(
+    &quot;Signed informed consent&quot;,
+    &quot;Enrolled on study&quot;,
+    &quot;  Original schedule (indefinite colchicine + surveillance imaging)&quot;,
+    &quot;  Fixed 2-week schedule (phase 0 intervention)&quot;,
+    &quot;Screen failure before enrollment&quot;,
+    &quot;  Original schedule&quot;,
+    &quot;  Fixed 2-week schedule&quot;
+  ),
+  N = c(
+    consented_n,
+    enrolled_n,
+    enrolled_original_n,
+    enrolled_amended_n,
+    screen_fail_n,
+    screen_fail_original_n,
+    screen_fail_amended_n
+  )
+) %&gt;%
+  mutate(`N (%)` = case_when(
+    Disposition == &quot;Signed informed consent&quot; ~ as.character(N),
+    Disposition == &quot;Enrolled on study&quot; ~ paste0(N, &quot; (&quot;, trimws(fmt_num(100 * N / consented_n, 1)), &quot;% of consented)&quot;),
+    Disposition == &quot;Screen failure before enrollment&quot; ~ paste0(N, &quot; (&quot;, trimws(fmt_num(100 * N / consented_n, 1)), &quot;% of consented)&quot;),
+    grepl(&quot;^  Original schedule&quot;, Disposition) ~ paste0(N, &quot; (Kaplan–Meier–evaluable)&quot;),
+    grepl(&quot;^  Fixed 2-week schedule&quot;, Disposition) ~ paste0(N, &quot; (primary CRP / toxicity only)&quot;),
+    TRUE ~ paste0(N, &quot; (&quot;, trimws(fmt_num(100 * N / consented_n, 1)), &quot;% of consented)&quot;)
+  ))
+
+accrual_overview %&gt;%
+  kbl(
+    caption = tbl_cap(&quot;Accrual disposition among consented subjects.&quot;),
+    col.names = c(&quot;Disposition&quot;, &quot;N&quot;, &quot;N (%)&quot;),
+    align = c(&quot;l&quot;, &quot;r&quot;, &quot;r&quot;)
+  ) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: crp-endpoint-table  ()
+# =============================================================================
+crp_endpoint %&gt;%
+  mutate(
+    baseline_crp_mg_l = round(baseline_crp_mg_l, 1),
+    min_on_tx_crp_mg_l = round(min_on_tx_crp_mg_l, 1),
+    max_pct_decline = round(max_pct_decline, 1)
+  ) %&gt;%
+  rename(
+    `Study ID` = study_id,
+    `Baseline CRP (mg/L)` = baseline_crp_mg_l,
+    `Lowest on-treatment CRP (mg/L)` = min_on_tx_crp_mg_l,
+    `Max % decline` = max_pct_decline,
+    `N on-tx CRP values` = n_crp_on_tx
+  ) %&gt;%
+  kbl(caption = tbl_cap(&quot;Primary CRP endpoint derivation by enrolled patient.&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: sensitivity-table  ()
+# =============================================================================
+bind_rows(sens) %&gt;%
+  transmute(
+    Analysis = analysis,
+    N = n,
+    `Mean change, % (SD)` = paste0(fmt_change(mean), &quot; (&quot;, trimws(fmt_num(sd)), &quot;)&quot;),
+    `95% CI` = paste0(fmt_change(ci_high), &quot; to &quot;, fmt_change(ci_low)),
+    `Median change, % (IQR)` = paste0(fmt_change(median), &quot; (&quot;, fmt_change(q3), &quot; to &quot;, fmt_change(q1), &quot;)&quot;),
+    `One-sided p, t-test` = vapply(p_t, fmt_p, character(1)),
+    `One-sided p, signed-rank` = vapply(p_w, fmt_p, character(1))
+  ) %&gt;%
+  kbl(caption = tbl_cap(&quot;Post-hoc sensitivity analyses of percent change in CRP. Minus (−) means CRP fell; plus (+) means CRP rose. Because an endpoint that counts rises as 0% can only show falls, tests against zero on that endpoint favor a fall whatever the drug effect. In those rows the signed-rank p-value depends only on how many patients had a fall and is not informative. Analyses with rises included do not have this property. CIs are two-sided.&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: leave-one-out-table  ()
+# =============================================================================
+loo %&gt;%
+  transmute(
+    `Patient left out` = analysis,
+    `Mean change, % (SD)` = paste0(fmt_change(mean), &quot; (&quot;, trimws(fmt_num(sd)), &quot;)&quot;),
+    `Median change, %` = fmt_change(median),
+    `One-sided p, t-test` = vapply(p_t, fmt_p, character(1))
+  ) %&gt;%
+  kbl(caption = tbl_cap(paste0(&quot;Leave-one-out analysis of the primary endpoint (N = &quot;, evaluable_efficacy_n - 1, &quot; in each row).&quot;))) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: pd-summary  ()
+# =============================================================================
+pd_long &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids) %&gt;%
+  select(study_id, redcap_event_name, crp_value, ferritin_value_num, esr_value_num) %&gt;%
+  pivot_longer(
+    cols = c(crp_value, ferritin_value_num, esr_value_num),
+    names_to = &quot;marker&quot;,
+    values_to = &quot;value&quot;
+  ) %&gt;%
+  filter(!is.na(value)) %&gt;%
+  mutate(
+    marker = recode(marker,
+      crp_value = &quot;CRP (mg/L)&quot;,
+      ferritin_value_num = &quot;Ferritin (µg/dL)&quot;,
+      esr_value_num = &quot;ESR (mm)&quot;
+    )
+  )
+
+pd_summary &lt;- pd_long %&gt;%
+  group_by(marker) %&gt;%
+  summarise(
+    N = n(),
+    Median = median(value),
+    IQR_low = quantile(value, 0.25),
+    IQR_high = quantile(value, 0.75),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  mutate(
+    `Median (IQR)` = paste0(
+      fmt_num(Median), &quot; (&quot;, fmt_num(IQR_low), &quot;–&quot;, fmt_num(IQR_high), &quot;)&quot;
+    )
+  ) %&gt;%
+  select(Marker = marker, N, `Median (IQR)`)
+
+pd_summary %&gt;%
+  kbl(caption = tbl_cap(&quot;Pharmacodynamic laboratory values (all on-study assessments, enrolled patients).&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: pd-change-summary  (, results=&#x27;asis&#x27;)
+# =============================================================================
+# PD change block: baseline (C1D1; screening fallback) to post-baseline C1 (C1D8/C1D15).
+pd_marker_cols &lt;- c(
+  crp_value = &quot;CRP (mg/L)&quot;,
+  ferritin_value_num = &quot;Ferritin (µg/dL)&quot;,
+  esr_value_num = &quot;ESR (mm)&quot;
+)
+
+pd_base &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, redcap_event_name %in% c(baseline_events, screening_events)) %&gt;%
+  select(study_id, redcap_event_name, all_of(names(pd_marker_cols))) %&gt;%
+  pivot_longer(
+    cols = all_of(names(pd_marker_cols)),
+    names_to = &quot;marker_key&quot;,
+    values_to = &quot;value&quot;
+  ) %&gt;%
+  filter(!is.na(value)) %&gt;%
+  mutate(
+    marker = recode(marker_key, !!!pd_marker_cols),
+    source_priority = if_else(redcap_event_name %in% baseline_events, 0L, 1L)
+  ) %&gt;%
+  arrange(study_id, marker, source_priority, redcap_event_name) %&gt;%
+  group_by(study_id, marker) %&gt;%
+  slice(1) %&gt;%
+  ungroup() %&gt;%
+  select(study_id, marker, baseline_value = value)
+
+pd_post &lt;- dat %&gt;%
+  filter(study_id %in% enrolled_ids, redcap_event_name %in% post_baseline_events) %&gt;%
+  select(study_id, redcap_event_name, all_of(names(pd_marker_cols))) %&gt;%
+  pivot_longer(
+    cols = all_of(names(pd_marker_cols)),
+    names_to = &quot;marker_key&quot;,
+    values_to = &quot;value&quot;
+  ) %&gt;%
+  filter(!is.na(value)) %&gt;%
+  mutate(marker = recode(marker_key, !!!pd_marker_cols)) %&gt;%
+  group_by(study_id, marker) %&gt;%
+  summarise(
+    post_min_value = min(value, na.rm = TRUE),
+    n_post_values = n(),
+    .groups = &quot;drop&quot;
+  )
+
+pd_change &lt;- pd_base %&gt;%
+  inner_join(pd_post, by = c(&quot;study_id&quot;, &quot;marker&quot;)) %&gt;%
+  filter(!is.na(baseline_value), baseline_value &gt; 0) %&gt;%
+  mutate(
+    pct_change = 100 * (post_min_value - baseline_value) / baseline_value,
+    pct_decline = pmax(-pct_change, 0)
+  )
+
+pd_change_summary &lt;- pd_change %&gt;%
+  group_by(marker) %&gt;%
+  summarise(
+    `N evaluable` = n_distinct(study_id),
+    `Baseline median` = fmt_num(median(baseline_value, na.rm = TRUE), 1),
+    `Post-baseline minimum median` = fmt_num(median(post_min_value, na.rm = TRUE), 1),
+    `Median % decline (IQR)` = paste0(
+      fmt_num(median(pct_decline, na.rm = TRUE), 1), &quot; (&quot;,
+      fmt_num(quantile(pct_decline, 0.25, na.rm = TRUE), 1), &quot;–&quot;,
+      fmt_num(quantile(pct_decline, 0.75, na.rm = TRUE), 1), &quot;)&quot;
+    ),
+    .groups = &quot;drop&quot;
+  ) %&gt;%
+  rename(Marker = marker)
+
+pd_change_summary %&gt;%
+  kbl(caption = tbl_cap(&quot;Pharmacodynamic decline from baseline to minimum post-baseline C1 value (C1D8/C1D15). Decline is bounded at 0% (no decline).&quot;)) %&gt;%
+  ctr_table_style()
+
+ferritin_c1_evaluable_n &lt;- pd_change %&gt;%
+  filter(marker == &quot;Ferritin (µg/dL)&quot;) %&gt;%
+  summarise(n = n_distinct(study_id)) %&gt;%
+  pull(n)
+
+ferritin_any_post_evaluable_n &lt;- {
+  pd_post_any &lt;- dat %&gt;%
+    filter(study_id %in% enrolled_ids) %&gt;%
+    filter(!redcap_event_name %in% c(screening_events, baseline_events)) %&gt;%
+    select(study_id, redcap_event_name, ferritin_value_num) %&gt;%
+    filter(!is.na(ferritin_value_num)) %&gt;%
+    distinct(study_id)
+
+  pd_base_ferritin &lt;- pd_base %&gt;%
+    filter(marker == &quot;Ferritin (µg/dL)&quot;) %&gt;%
+    distinct(study_id)
+
+  inner_join(pd_base_ferritin, pd_post_any, by = &quot;study_id&quot;) %&gt;%
+    summarise(n = n_distinct(study_id)) %&gt;%
+    pull(n)
+}
+
+cat(
+  &quot;\n\nFerritin evaluable count note: baseline-to-post C1 (D8/D15) ferritin was available for &quot;,
+  ferritin_c1_evaluable_n,
+  &quot; patient(s); using any post-baseline visit (any cycle) would yield &quot;,
+  ferritin_any_post_evaluable_n,
+  &quot; patient(s).\n\n&quot;,
+  sep = &quot;&quot;
+)
+
+# =============================================================================
+# R chunk: pd-crp-responders  ()
+# =============================================================================
+crp_response &lt;- pd_change %&gt;%
+  filter(marker == &quot;CRP (mg/L)&quot;) %&gt;%
+  summarise(
+    `N evaluable` = n(),
+    `Decline ≥30%, n (%)` = paste0(sum(pct_decline &gt;= 30), &quot; (&quot;, sprintf(&quot;%.1f&quot;, 100 * mean(pct_decline &gt;= 30)), &quot;%)&quot;),
+    `Decline ≥50%, n (%)` = paste0(sum(pct_decline &gt;= 50), &quot; (&quot;, sprintf(&quot;%.1f&quot;, 100 * mean(pct_decline &gt;= 50)), &quot;%)&quot;),
+    `Median CRP % decline (IQR)` = paste0(
+      fmt_num(median(pct_decline, na.rm = TRUE), 1), &quot; (&quot;,
+      fmt_num(quantile(pct_decline, 0.25, na.rm = TRUE), 1), &quot;–&quot;,
+      fmt_num(quantile(pct_decline, 0.75, na.rm = TRUE), 1), &quot;)&quot;
+    )
+  )
+
+crp_response %&gt;%
+  kbl(caption = tbl_cap(&quot;CRP pharmacodynamic response summary among evaluable patients.&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: bor-summary  ()
+# =============================================================================
+bor_tbl &lt;- surv_dat %&gt;%
+  transmute(`Best overall response (RECIST 1.1)` = coalesce(best_recist, &quot;Not assessed&quot;)) %&gt;%
+  count(`Best overall response (RECIST 1.1)`, name = &quot;N patients&quot;) %&gt;%
+  mutate(`N (%)` = paste0(`N patients`, &quot; (&quot;, sprintf(&quot;%.1f&quot;, 100 * `N patients` / km_eligible_n), &quot;%)&quot;)) %&gt;%
+  arrange(desc(`N patients`), `Best overall response (RECIST 1.1)`)
+
+bor_tbl %&gt;%
+  kbl(caption = tbl_cap(&quot;Exploratory best overall response (RECIST 1.1) among original-schedule enrolled patients (Kaplan–Meier cohort).&quot;)) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: pfs-os-summary  ()
+# =============================================================================
+surv_summary &lt;- tibble(
+  Endpoint = c(&quot;Progression-free survival&quot;, &quot;Overall survival&quot;),
+  `N patients` = c(nrow(surv_pfs), nrow(surv_os)),
+  `N events` = c(sum(surv_pfs$pfs_event), sum(surv_os$os_event)),
+  `Median (months, 95% CI)` = c(
+    if (is.na(pfs_med$median)) {
+      &quot;Not reached / not estimable&quot;
+    } else {
+      paste0(
+        fmt_num(pfs_med$median, 1), &quot; (&quot;,
+        fmt_num(pfs_med$lcl, 1), &quot;–&quot;, if (is.na(pfs_med$ucl)) &quot;not estimable&quot; else fmt_num(pfs_med$ucl, 1), &quot;)&quot;
+      )
+    },
+    if (is.na(os_med$median)) {
+      &quot;Not reached / not estimable&quot;
+    } else {
+      paste0(
+        fmt_num(os_med$median, 1), &quot; (&quot;,
+        fmt_num(os_med$lcl, 1), &quot;–&quot;, if (is.na(os_med$ucl)) &quot;not estimable&quot; else fmt_num(os_med$ucl, 1), &quot;)&quot;
+      )
+    }
+  )
+)
+surv_summary %&gt;%
+  kbl(caption = tbl_cap(paste0(
+    &quot;Exploratory progression-free survival and overall survival summary (Kaplan–Meier medians; original-schedule cohort, n = &quot;,
+    km_eligible_n, &quot;).&quot;
+  ))) %&gt;%
+  ctr_table_style()
+
+# =============================================================================
+# R chunk: km-os  (, fig.cap=fig_cap(paste0(&quot;Overall survival (Kaplan–Meier) from treatment start among patients enrolled under the original indefinite colchicine schedule with surveillance imaging (n = &quot;, km_eligible_n, &quot;; exploratory; not powered). Abbreviations: OS, overall survival.&quot;)), eval=!is.null(fit_os))
+# =============================================================================
+if (!is.null(fit_os)) {
+  ggsurvplot(
+    fit_os,
+    data = surv_os,
+    risk.table = TRUE,
+    conf.int = TRUE,
+    xlab = &quot;Months from treatment start&quot;,
+    ylab = &quot;Overall survival probability&quot;,
+    title = &quot;Exploratory overall survival&quot;,
+    legend = &quot;none&quot;,
+    risk.table.height = 0.25
+  )
+}
+</code></pre>
+</body>
+</html>

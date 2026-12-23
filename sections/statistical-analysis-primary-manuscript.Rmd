@@ -1,0 +1,11 @@
+The primary endpoint was the maximum percent decline in CRP from cycle 1 day 1 to the lowest value at the day 8 or day 15 visit, in all patients who completed at least 14 days of treatment. Patients without a decline were assigned 0% (bounded endpoint) to quantify the magnitude of CRP suppression rather than bidirectional changes. The protocol did not specify this rule. For patients 8 and 11, whose day 15 test was marked as not done, we used values from day 33 (the cycle 2 test) and day 34 (after colchicine had stopped). We used a one-sided one-sample *t*-test. [Protocol `r protocol_id`, version `r protocol_version`](`r nct_url`) Section 12.4 set α = 0.025 for each of two planned Cohort 1 tests (Bonferroni correction). A threshold of 0.05 was applied post hoc.
+
+Sensitivity analyses were post hoc. We repeated the test with increases in CRP counted as positive values rather than bounded at 0% (bidirectional endpoint); on the change from screening to day 1, before colchicine; with the day 15 value only, to avoid choosing the lowest value; without patient 12 (largest fall, from an unrepeated day 1 value); and without patients 8 and 11 (late samples). Because 11 skewed, zero-bounded values may not suit a *t*-test, we added exact one-sided Wilcoxon signed-rank tests and a sign test of falls versus rises.
+
+### Primary result
+
+The mean maximum decline was `r fmt_num(primary_mean)`% (SD `r fmt_num(primary_sd)`%; one-sided *p* = `r fmt_p(primary_p)`). This met the post hoc threshold of 0.05 but not the protocol threshold of 0.025, so the primary endpoint was not met. An earlier version of this report applied α = 0.05. After seeing the results, we judged the Bonferroni correction unnecessary because the high-dose group never enrolled.
+
+### Sample size and power
+
+The protocol planned `r planned_evaluable_n` evaluable patients in the low-dose arm. `r evaluable_efficacy_n` were analyzed. Post-hoc power to detect the observed effect (standardized effect size d ≈ `r fmt_num(cohens_d_primary, 2)`) at α = 0.025 was approximately `r fmt_num(posthoc_power_pct, 0)`%, and would have been approximately `r fmt_num(posthoc_power_at_planned_n_pct, 0)`% with 15 patients and the same effect.

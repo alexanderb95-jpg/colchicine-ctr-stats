@@ -1,0 +1,27 @@
+## Drug Information
+
+All patients received colchicine 0.6 mg orally twice daily. In the `r enrolled_original_n` patients on the original schedule, median time from first dispensing to end of treatment was `r median(ip_exposure$exposure_days[ip_exposure$schedule == "Original"])` days (range, `r min(ip_exposure$exposure_days[ip_exposure$schedule == "Original"])`–`r max(ip_exposure$exposure_days[ip_exposure$schedule == "Original"])`).
+
+```{r drug-info-table}
+drug_info <- tibble(
+  `Drug information` = c(
+    "Generic/working name", "Drug type", "Drug class", "Dose (Cohort 1 low)",
+    "Dose (Cohort 1 high)", "Dose (Cohort 2)", "Route", "Schedule"
+  ),
+  Details = c(
+    "Colchicine", "Anti-inflammatory alkaloid", "Microtubule polymerization inhibitor (indirect NLRP3 pathway modulation)",
+    "0.6 mg oral twice daily; 2 weeks (amended schedule, n = 4) or planned to continue beyond 2 weeks (original schedule, n = 7)", "0.6 mg oral three times daily × 14 days (not enrolled)",
+    "0.6 mg oral twice daily × 28 days with nivolumab 480 mg IV every 4 weeks (cohort closed)",
+    "Oral", "Repeated cycles (original schedule) or one 2-week course (amended schedule); missed doses not doubled"
+  )
+)
+drug_info %>%
+  kbl(
+    caption = tbl_cap("Drug information.", paper = 2),
+    col.names = c("Drug information", "Details"),
+    align = c("l", "l")
+  ) %>%
+  ctr_table_style()
+```
+
+---

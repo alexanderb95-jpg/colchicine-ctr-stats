@@ -1,0 +1,10 @@
+<style>
+caption, p.caption { color: #333; }
+@media (max-width: 1000px) { table { display: block; overflow-x: auto; } }
+</style>
+
+Protocol: [`r protocol_id`](`r nct_url`), version `r protocol_version` | Trial registration: [`r nct_id`](`r nct_url`) | Data cut: `r data_cut`
+
+This page shows the statistical output behind the paper. Tables 3 to 8 and Figures 1 to 4 have the same numbers and content as in the paper; Tables 1 and 2 describe the trial and the drug, and only the row of Table 2 that was analyzed is shown here. Items marked S are supplementary. The [R code](https://alexanderb95-jpg.github.io/colchicine-ctr-stats/statistical-analysis.html) that produces every result is public. Patient records are not public, so re-running the code requires the trial data.
+
+---

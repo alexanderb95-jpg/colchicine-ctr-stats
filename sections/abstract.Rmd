@@ -1,0 +1,15 @@
+## Abstract
+
+**Background:** Activation of the NLRP3 inflammasome releases interleukin-1β, which drives production of interleukin-6 and C-reactive protein (CRP) and has been linked to tumor-promoting inflammation. Colchicine disrupts the microtubules that support NLRP3 assembly. We tested whether low-dose colchicine lowers CRP in advanced solid tumors.
+
+**Methods:** In this single-center, open-label pilot trial, patients with metastatic or recurrent solid tumors and CRP > 5 mg/L received colchicine 0.6 mg orally twice daily. Treatment was planned for longer than 2 weeks originally and limited to 2 weeks after a protocol amendment. The primary endpoint was the mean maximum percent decline in CRP during cycle 1, with rises counted as 0%, tested by one-sided one-sample *t*-test against a protocol α of 0.025 and, post hoc, 0.05.
+
+**Results:** Eleven patients were treated, `r enrolled_original_n` on the original and `r enrolled_amended_n` on the 2-week schedule. The mean maximum CRP decline was `r fmt_num(primary_mean)`% (standard deviation `r fmt_num(primary_sd)`%; p = `r fmt_p(primary_p)`), which met the post hoc threshold but not the protocol threshold. CRP fell in `r n_fell` patients and rose in `r n_rose` (sign test, p = `r fmt_num(p_sign, 2)`). Treatment-related adverse events occurred in `r trae_patient_n` of `r enrolled_n` patients (`r fmt_num(trae_patient_pct)`%), all grade 1–2, most commonly diarrhea (`r trae_diarrhea_n`/`r enrolled_n`, `r fmt_num(trae_diarrhea_pct)`%).
+
+**Conclusion:** The primary endpoint was not met. Colchicine 0.6 mg twice daily caused only low-grade treatment-related adverse events but did not consistently suppress CRP. These findings do not support advancing this regimen on the basis of CRP suppression.
+
+Trial registration: ClinicalTrials.gov, NCT05279690.
+
+**Key words:** colchicine; C-reactive protein; inflammation; solid tumors; pilot trial
+
+---

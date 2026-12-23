@@ -1,0 +1,9 @@
+## Lessons Learned
+
+Key outcome: The trial closed after enrolling `r enrolled_n` of `r planned_evaluable_n` planned patients in the low-dose arm. The mean maximum CRP decline was `r fmt_num(primary_mean)`% (one-sided p = `r fmt_p(primary_p)`). This met a post hoc threshold of 0.05 but not the protocol threshold of 0.025, so the primary endpoint was not met.
+
+Key lesson: CRP can fluctuate before treatment starts, so future pilots should repeat baseline measurements and include a control group. A bounded endpoint, which counts rises as 0%, shows the size of falls but hides rises. A bidirectional endpoint counts both and better shows the overall effect. The choice should be specified in the protocol.
+
+Key reason: Accrual lagged for three reasons. Patients who met the CRP and organ-function criteria were hard to identify in routine oncology clinics, referring oncologists were often reluctant to offer the trial, and, after eligibility was broadened, patients often declined because they did not expect to benefit personally. Five of `r consented_n` consented patients did not start treatment.
+
+---

@@ -1,0 +1,34 @@
+## Acknowledgments
+
+[To be completed by investigators.]
+
+## Funding
+
+[To be completed.]
+
+## Conflict of Interest
+
+[To be completed.]
+
+## Data Availability
+
+De-identified data may be made available upon reasonable request to the corresponding author and subject to institutional approval.
+
+## Author Contributions
+
+[To be completed.]
+
+## References
+
+1. Tran MA, Cho BA, Izadmehr S, et al. A Tumor-Promoting Inflammatory SPP1+ Macrophage-IL6-CRP Axis Drives Immune Dysfunction in Bladder Cancer. Cancer Discov. 2026;16(6):1126–1151. doi:10.1158/2159-8290.CD-25-1774
+2. Yu H, Sfakianos JP, Wang L, et al. Tumor-Infiltrating Myeloid Cells Confer De Novo Resistance to PD-L1 Blockade through EMT-Stromal and Tgfβ-Dependent Mechanisms. Mol Cancer Ther. 2022;21(11):1729–1741. doi:10.1158/1535-7163.MCT-22-0130
+3. Misawa T, Takahama M, Kozaki T, et al. Microtubule-driven spatial arrangement of mitochondria promotes activation of the NLRP3 inflammasome. Nat Immunol. 2013;14(5):454–460. doi:10.1038/ni.2550
+4. Kaplanov I, Carmi Y, Kornetsky R, et al. Blocking IL-1β reverses the immunosuppression in mouse breast cancer and synergizes with anti-PD-1 for tumor abrogation. Proc Natl Acad Sci U S A. 2019;116(4):1361–1369. doi:10.1073/pnas.1812266115
+5. Ridker PM, MacFadyen JG, Thuren T, et al. Effect of interleukin-1β inhibition with canakinumab on incident lung cancer in patients with atherosclerosis: exploratory results from a randomised, double-blind, placebo-controlled trial. Lancet. 2017;390(10105):1833–1842. doi:10.1016/S0140-6736(17)32247-X
+6. Tan DSW, Felip E, de Castro G, et al. Canakinumab Versus Placebo in Combination With First-Line Pembrolizumab Plus Chemotherapy for Advanced Non-Small-Cell Lung Cancer: Results From the CANOPY-1 Trial. J Clin Oncol. 2024;42(2):192–204. doi:10.1200/JCO.23.00980
+7. Nidorf M, Thompson PL. Effect of colchicine (0.5 mg twice daily) on high-sensitivity C-reactive protein independent of aspirin and atorvastatin in patients with stable coronary artery disease. Am J Cardiol. 2007;99(6):805–807. doi:10.1016/j.amjcard.2006.10.039
+8. Raju NC, Yi Q, Nidorf M, et al. Effect of colchicine compared with placebo on high sensitivity C-reactive protein in patients with acute coronary syndrome or acute stroke: a pilot randomized controlled trial. J Thromb Thrombolysis. 2012;33(1):88–94. doi:10.1007/s11239-011-0637-y
+9. Hennessy T, Soh L, Bowman M, et al. The Low Dose Colchicine after Myocardial Infarction (LoDoCo-MI) study: A pilot randomized placebo controlled trial of colchicine following acute myocardial infarction. Am Heart J. 2019;215:62–69. doi:10.1016/j.ahj.2019.06.003
+10. Chen M, Qi Z, Meng X, et al. Blockade of neutrophil recruitment to tumor sites based on sialic acid-modified nanoplatforms enhances the efficacy of checkpoint blockade immunotherapy. Asian J Pharm Sci. 2023;18(2):100784. doi:10.1016/j.ajps.2023.100784
+
+---
